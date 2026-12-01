@@ -14,6 +14,7 @@ import {
   maskSecret,
   mergeModelCatalogs,
   migrateModelCatalog,
+  normalizeChatChunk,
   parseEnterpriseModels,
   parseModelCatalog,
   providerFor,
@@ -36,6 +37,7 @@ function types(events: { type: string }[]): string[] {
 }
 
 describe('anthropic stream translator', () => {
+
   it('message_start carries role/model and empty content', () => {
     const start = anthropicMessageStart('hy3')
     expect(start.type).toBe('message_start')
@@ -508,5 +510,59 @@ describe('usage summary', () => {
     const summary = summarizeUsage([], now)
     expect(summary.requests).toBe(0)
     expect(summary.byModel).toEqual([])
+  })
+})
+
+describe('chat stream normalization（对齐官方 StreamEventConverter 状态机）', () => {
+  const state = () => ({ thinkingCompleted: false, roleSeen: false })
+
+  it('首个分片保留 role，其后的 role 一律剥离（上游每片都带 role，非标准）', () => {
+    const st = state()
+    const first = normalizeChatChunk(chunk({ choices: [{ delta: { role: 'assistant', content: '你' } }] }), st, false)
+    expect(first.choices?.[0]?.delta?.role).toBe('assistant')
+    expect(st.roleSeen).toBe(true)
+    const second = normalizeChatChunk(chunk({ choices: [{ delta: { role: 'assistant', content: '好' } }] }), st, false)
+    expect(second.choices?.[0]?.delta?.role).toBeUndefined()
+    expect(second.choices?.[0]?.delta?.content).toBe('好')
+  })
+
+  it('空串 reasoning_content 恒剥离（保留同片的 content）', () => {
+    const st = state()
+    const out = normalizeChatChunk(chunk({ choices: [{ delta: { content: '答', reasoning_content: '' } }] }), st, false)
+    expect(out.choices?.[0]?.delta?.reasoning_content).toBeUndefined()
+    expect(out.choices?.[0]?.delta?.content).toBe('答')
+    expect(st.thinkingCompleted).toBe(true)
+  })
+
+  it('正文出现前：非空 reasoning 分片原样透传（实时思考）', () => {
+    const st = state()
+    const out = normalizeChatChunk(chunk({ choices: [{ delta: { reasoning_content: '思考中' } }] }), st, false)
+    expect(out.choices?.[0]?.delta?.reasoning_content).toBe('思考中')
+    expect(st.thinkingCompleted).toBe(false)
+  })
+
+  it('正文出现后：非空 reasoning 分片也剥离（思考块不重开 → 不再碎片化）', () => {
+    const st = state()
+    normalizeChatChunk(chunk({ choices: [{ delta: { reasoning_content: '第一阶段思考' } }] }), st, false)
+    normalizeChatChunk(chunk({ choices: [{ delta: { content: '正文开始' } }] }), st, false)
+    expect(st.thinkingCompleted).toBe(true)
+    const late = normalizeChatChunk(chunk({ choices: [{ delta: { reasoning_content: '迟到思考' } }] }), st, false)
+    expect(late.choices?.[0]?.delta?.reasoning_content).toBeUndefined()
+  })
+
+  it('思考=关闭：reasoning_content 一律剥离（含正文前非空分片）', () => {
+    const st = state()
+    const out = normalizeChatChunk(chunk({ choices: [{ delta: { reasoning_content: '不该出现' } }] }), st, true)
+    expect(out.choices?.[0]?.delta?.reasoning_content).toBeUndefined()
+  })
+
+  it('usage 与 finish_reason 保留；无 choices 的非标准事件原样透传', () => {
+    const st = state()
+    const usageChunk = chunk({ choices: [{ delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 3, completion_tokens: 5 } })
+    const out = normalizeChatChunk(usageChunk, st, false)
+    expect(out.usage).toEqual({ prompt_tokens: 3, completion_tokens: 5 })
+    expect(out.choices?.[0]?.finish_reason).toBe('stop')
+    const weird = chunk({ usage: { prompt_tokens: 1 } })
+    expect(normalizeChatChunk(weird, st, false)).toEqual(weird)
   })
 })

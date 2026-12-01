@@ -922,6 +922,57 @@ export interface UpstreamChunk {
   usage?: { prompt_tokens?: number; completion_tokens?: number; credit?: number }
 }
 
+export interface ChatStreamNormState {
+  thinkingCompleted: boolean
+  roleSeen: boolean
+}
+
+/**
+ * Chat Completions 流分片归一化——移植官方客户端（codebuddy-lite-wb.mjs）的
+ * StreamEventConverter 状态机，修复 wb 上游非标准流式形态导致的客户端碎片化思考：
+ *
+ * 上游非标准形态（2026-11 实测）：
+ * 1. 每个 SSE 分片都携带 `role:"assistant"`（标准流只在首片带），部分客户端会把
+ *    带 role 的分片当作新响应碎片；
+ * 2. 思考与正文交错：非空 reasoning_content 分片与正文分片交替出现，而客户端的
+ *    通用语义是「非空 reasoning → 追加思考；非空 content → 关闭思考块输出正文」，
+ *    每次交错都会关块再开块，产生大量碎片思考响应（而非一段完整思考）。
+ *
+ * 规则（与官方实现一致）：
+ * 1) role 仅保留首个分片，其后一律剥离；
+ * 2) 思考=关闭（suppressReasoning）：reasoning_content 一律剥离——上游实测无视
+ *    一切关思考参数（thinking/enable_thinking 全组合），只能出口侧隐藏，思考仍发生并计费；
+ * 3) 思考=默认：首个非空 content 分片到达后思考块视为已完成，其后 reasoning_content
+ *    一律剥离（官方对已完成块同样忽略空分片、后到的思考写入已关闭的块——消费端
+ *    展示为空）；首个正文分片之前的思考分片实时透传，客户端得到一段完整思考。
+ *
+ * 返回：未命中任何剥离规则时原样返回入参（保持字节保真），否则返回重建后的分片。
+ */
+export function normalizeChatChunk(chunk: UpstreamChunk, state: ChatStreamNormState, suppressReasoning: boolean): UpstreamChunk {
+  const choices = chunk.choices
+  if (!Array.isArray(choices) || choices.length === 0 || choices.length > 1) return chunk
+  const delta = choices[0]?.delta
+  if (!delta || typeof delta !== 'object') return chunk
+  const src = delta as Record<string, unknown>
+  const outDelta: Record<string, unknown> = { ...src }
+  let changed = false
+  if ('role' in outDelta) {
+    if (state.roleSeen) {
+      delete outDelta['role']
+      changed = true
+    } else {
+      state.roleSeen = true
+    }
+  }
+  if ('reasoning_content' in outDelta && (suppressReasoning || state.thinkingCompleted || outDelta['reasoning_content'] === '')) {
+    delete outDelta['reasoning_content']
+    changed = true
+  }
+  if (outDelta['content']) state.thinkingCompleted = true
+  if (!changed) return chunk
+  return { ...chunk, choices: [{ ...choices[0], delta: outDelta }] } as UpstreamChunk
+}
+
 // 上游超时：连接/首包 120s；建立后流空闲 180s（思考模型会持续吐 reasoning
 // delta，正常间隔远小于此）——此前上游挂起会让请求永久悬挂、连接堆积
 const UPSTREAM_TTFB_MS = 120_000
@@ -1335,6 +1386,7 @@ async function handleChatCompletions(req: IncomingMessage, res: ServerResponse, 
   let streamUsage: UpstreamChunk['usage'] | undefined
   let contentChars = 0
   let reasoningChars = 0
+  const streamNormState = { thinkingCompleted: false, roleSeen: false }
   let accumulatedReasoning = ''
   const emit = (event: string): void => {
     if (!res.writableEnded) res.write(event)
@@ -1351,14 +1403,11 @@ async function handleChatCompletions(req: IncomingMessage, res: ServerResponse, 
         if (delta?.reasoning_content) {
           reasoningChars += delta.reasoning_content.length
           accumulatedReasoning += delta.reasoning_content
-          if (suppressReasoning) {
-            const stripped = JSON.parse(dataLine.slice(5)) as Record<string, unknown>
-            const choices = stripped['choices'] as Array<Record<string, unknown>> | undefined
-            const deltaPart = choices?.[0]?.['delta'] as Record<string, unknown> | undefined
-            if (deltaPart) delete deltaPart['reasoning_content']
-            outbound = `data: ${JSON.stringify(stripped)}\n\n`
-          }
         }
+        // 归一化：对齐官方客户端 StreamEventConverter 的状态机。必须在计数之后执行，
+        // 否则剥离会污染 reasoningChars / accumulatedReasoning 的统计与空响应回填
+        const normalized = normalizeChatChunk(parsed as UpstreamChunk, streamNormState, suppressReasoning)
+        if (normalized !== (parsed as unknown)) outbound = `data: ${JSON.stringify(normalized)}\n\n`
         if (parsed.choices?.[0]?.finish_reason && contentChars === 0 && reasoningChars > 0 && !res.writableEnded) {
           const base = JSON.parse(dataLine.slice(5)) as Record<string, unknown>
           const baseChoices = base['choices'] as Record<string, unknown>[] | undefined
