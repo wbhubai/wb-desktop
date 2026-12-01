@@ -36,6 +36,10 @@ set ANTHROPIC_API_KEY=<你的虚拟 Key>
 # baseURL = http://127.0.0.1:3081/v1    apiKey = <你的虚拟 Key>
 ```
 
+在 ZCode 中添加自定义供应商，填入 Base URL 与虚拟 Key 即可使用：
+
+![在 ZCode 中配置 workbuddy 网关](docs/screenshots/zcode.png)
+
 关闭窗口 = 缩到托盘继续运行；托盘右键「退出」才是真正退出。
 
 ![网关代理：模型清单与虚拟 Key](docs/screenshots/gateway.png)
