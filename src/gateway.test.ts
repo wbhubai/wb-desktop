@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { DEFAULT_THINKING } from './gateway.ts'
 import {
   anthropicMessageStart,
   anthropicToOpenAi,
@@ -564,5 +565,11 @@ describe('chat stream normalization（对齐官方 StreamEventConverter 状态�
     expect(out.choices?.[0]?.finish_reason).toBe('stop')
     const weird = chunk({ usage: { prompt_tokens: 1 } })
     expect(normalizeChatChunk(weird, st, false)).toEqual(weird)
+  })
+})
+
+describe('thinking 默认值', () => {
+  it('默认关闭：wb 上游实测无视关思考参数，思考以正文碎片流出，默认不透传思考', () => {
+    expect(DEFAULT_THINKING).toBe('disabled')
   })
 })

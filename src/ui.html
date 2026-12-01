@@ -493,7 +493,7 @@ async function loadGateway() {
   const sel = document.getElementById('gwAccount');
   sel.innerHTML = (r.accounts || []).map(a => '<option value="' + esc(a.id) + '"' + (r.activeAccountId === a.id ? ' selected' : '') + '>' + esc(a.name) + (a.usable ? '' : '（信封态不可用）') + '</option>').join('') || '<option>（无账号）</option>';
   if (!r.activeAccountId && (r.accounts || [])[0]) sel.value = r.accounts[0].id;
-  document.getElementById('gwThinking').value = r.thinking || 'default';
+  document.getElementById('gwThinking').value = r.thinking || 'disabled';
   renderModelCatalog(r.modelCatalog || (r.models || []).map(function (id) { return { id: id, source: 'manual' }; }));
   renderZai(r);
   renderSignatures(r.signatureRewrites || []);

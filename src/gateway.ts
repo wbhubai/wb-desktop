@@ -223,6 +223,11 @@ export async function fetchModelCatalog(account: WbAccount): Promise<{ models: M
   return { models: mergeModelCatalogs(primary, supplement) }
 }
 
+/** 思考模式默认值：关闭。wb 上游实测无视一切关思考参数（thinking/enable_thinking 全组合），
+ *  思考以正文文本碎片形式流出，客户端（ZCode 等）会渲染成大量碎片化思考响应；
+ *  需要查看模型推理的用户可在「网关代理」页手动开启。注意上游仍会思考并照常计费。 */
+export const DEFAULT_THINKING: GatewayConfig['thinking'] = 'disabled'
+
 export interface GatewayConfig {
   activeAccountId?: string
   virtualKey: string
@@ -234,7 +239,6 @@ export interface GatewayConfig {
   thinking?: 'default' | 'disabled'
   /** 生效改写表（内置基线 ∪ 远程规则 ∪ 用户增量），运行时只读；存储层只落 remote/custom 两层 */
   signatureRewrites?: SignatureRewrite[]
-  /** 存储层：仅用户自定义增量。旧格式（整包快照）读取时自动迁移 */
   customSignatureRewrites?: SignatureRewrite[]
   /** 远程规则源 URL（rules JSON，默认空=关闭，不发起任何外网请求）。静态 GET、零遥测 */
   rulesUrl?: string
@@ -370,7 +374,7 @@ export async function gatewayConfig(): Promise<GatewayConfig> {
       virtualKey: config.virtualKey,
       models: modelCatalog.map((entry) => entry.id),
       modelCatalog,
-      thinking: config.thinking ?? 'default',
+      thinking: config.thinking ?? DEFAULT_THINKING,
       signatureRewrites: effective,
       zaiBaseUrl: config.zaiBaseUrl?.trim() ? config.zaiBaseUrl.trim() : ZAI_DEFAULT_BASE_URL,
       ...(config.zaiApiKey ? { zaiApiKey: config.zaiApiKey } : {}),
@@ -388,7 +392,7 @@ export async function gatewayConfig(): Promise<GatewayConfig> {
     virtualKey: config.virtualKey ?? `wb-${randomUUID().replace(/-/g, '')}`,
     models: modelCatalog.map((entry) => entry.id),
     modelCatalog,
-    thinking: config.thinking ?? 'default',
+    thinking: config.thinking ?? DEFAULT_THINKING,
     signatureRewrites: effective,
     zaiBaseUrl: config.zaiBaseUrl?.trim() ? config.zaiBaseUrl.trim() : ZAI_DEFAULT_BASE_URL,
     ...(config.zaiApiKey ? { zaiApiKey: config.zaiApiKey } : {}),
@@ -405,7 +409,7 @@ function storedConfigShape(config: GatewayConfig): Record<string, unknown> {
     virtualKey: config.virtualKey,
     models: (config.modelCatalog ?? []).map((entry) => entry.id),
     modelCatalog: config.modelCatalog ?? [],
-    thinking: config.thinking ?? 'default',
+    thinking: config.thinking ?? DEFAULT_THINKING,
     customSignatureRewrites: deriveCustomRewrites(config.signatureRewrites),
     remoteSignatureRewrites: Array.isArray(config.remoteSignatureRewrites) ? config.remoteSignatureRewrites : [],
     ...(config.zaiApiKey ? { zaiApiKey: config.zaiApiKey } : {}),
