@@ -513,6 +513,81 @@ describe('chat stream normalization（对齐官方 StreamEventConverter 状态�
   })
 })
 
+describe('最小 delta：全字段空值分片不得把思考打碎', () => {
+  // wb 上游真实分片形态（2026-12 经网关抓包）：每片都带全部字段，无载荷的字段也带空值。
+  // 客户端若用 `tool_calls != null` 判断工具调用（ZCode 即如此），空数组会被当成一次工具调用，
+  // 每个思考分片都被「开思考块 → 立刻关掉」——思考碎成每片一条。
+  const full = (delta: Record<string, unknown>) => ({
+    role: 'assistant', content: '', reasoning_content: '', function_call: null, refusal: '', tool_calls: [], extra_fields: null, ...delta,
+  })
+  const state = () => ({ thinkingCompleted: false, roleSeen: false })
+
+  /** ZCode OpenAI 兼容流转换的逐行等价实现：返回界面上的思考条目数与思考全文 */
+  function zcodeThinkingChunks(chunks: UpstreamChunk[]): { entries: number; reasoning: string; text: string } {
+    let open = false
+    let entries = 0
+    let reasoning = ''
+    let text = ''
+    for (const c of chunks) {
+      const d = c.choices?.[0]?.delta
+      if (d == null) continue
+      const r = (d as Record<string, unknown>)['reasoning_content']
+      if (r) {
+        if (!open) { entries += 1; open = true }
+        reasoning += String(r)
+      }
+      if (d.content) {
+        if (open) open = false
+        text += d.content
+      }
+      if (d.tool_calls != null && open) open = false
+    }
+    return { entries, reasoning, text }
+  }
+
+  it('思考分片不再被同片的 tool_calls:[] / function_call:null 关掉 → 一条完整思考', () => {
+    const st = state()
+    const out = ['用户', '问的', '是剩', '几只'].map((piece) => normalizeChatChunk(chunk({ choices: [{ delta: full({ reasoning_content: piece }) }] }), st, false))
+    const view = zcodeThinkingChunks(out)
+    expect(view.entries).toBe(1)
+    expect(view.reasoning).toBe('用户问的是剩几只')
+    // 思考分片上不得残留任何无载荷字段
+    expect(out[1]!.choices?.[0]?.delta).toEqual({ reasoning_content: '问的' })
+  })
+
+  it('正文分片同样只留有载荷的字段', () => {
+    const st = state()
+    const out = normalizeChatChunk(chunk({ choices: [{ delta: full({ content: '答' }) }] }), st, false)
+    expect(out.choices?.[0]?.delta).toEqual({ role: 'assistant', content: '答' })
+  })
+
+  it('有载荷的字段（工具调用、refusal、extra_fields）原样保留', () => {
+    const st = state()
+    const tool = [{ index: 0, id: 'call_1', function: { name: 'ls', arguments: '{' } }]
+    const out = normalizeChatChunk(chunk({ choices: [{ delta: full({ tool_calls: tool, extra_fields: { signature: 's' } }) }] }), st, false)
+    expect(out.choices?.[0]?.delta).toEqual({ role: 'assistant', tool_calls: tool, extra_fields: { signature: 's' } })
+    const refusal = normalizeChatChunk(chunk({ choices: [{ delta: full({ refusal: '不能' }) }] }), st, false)
+    expect(refusal.choices?.[0]?.delta).toEqual({ refusal: '不能' })
+  })
+
+  it('整片都没有载荷时保留空 delta（不丢分片，usage/finish_reason 仍可随片到达）', () => {
+    const st = state()
+    // 先送一片占掉首片的 role，这样待测分片上的 role 应被剥离，delta 归空
+    normalizeChatChunk(chunk({ choices: [{ delta: full({ content: '起' }) }] }), st, false)
+    const out = normalizeChatChunk(chunk({ choices: [{ delta: full({}), finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 2 } }), st, false)
+    expect(out.choices?.[0]?.delta).toEqual({})
+    expect(out.choices?.[0]?.finish_reason).toBe('stop')
+    expect(out.usage).toEqual({ prompt_tokens: 1, completion_tokens: 2 })
+  })
+
+  it('思考=关闭：仍不输出思考，正文完整', () => {
+    const st = state()
+    const out = ['想', '一想'].map((piece) => normalizeChatChunk(chunk({ choices: [{ delta: full({ reasoning_content: piece }) }] }), st, true))
+    out.push(normalizeChatChunk(chunk({ choices: [{ delta: full({ content: '答案' }) }] }), st, true))
+    expect(zcodeThinkingChunks(out)).toEqual({ entries: 0, reasoning: '', text: '答案' })
+  })
+})
+
 describe('thinking 默认值', () => {
   it('默认关闭：wb 上游实测无视关思考参数，思考以正文碎片流出，默认不透传思考', () => {
     expect(DEFAULT_THINKING).toBe('disabled')

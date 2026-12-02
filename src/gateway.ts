@@ -844,13 +844,17 @@ export interface ChatStreamNormState {
  *    通用语义是「非空 reasoning → 追加思考；非空 content → 关闭思考块输出正文」，
  *    每次交错都会关块再开块，产生大量碎片思考响应（而非一段完整思考）。
  *
- * 规则（与官方实现一致）：
- * 1) role 仅保留首个分片，其后一律剥离；
- * 2) 思考=关闭（suppressReasoning）：reasoning_content 一律剥离——上游实测无视
- *    一切关思考参数（thinking/enable_thinking 全组合），只能出口侧隐藏，思考仍发生并计费；
- * 3) 思考=默认：首个非空 content 分片到达后思考块视为已完成，其后 reasoning_content
- *    一律剥离（官方对已完成块同样忽略空分片、后到的思考写入已关闭的块——消费端
- *    展示为空）；首个正文分片之前的思考分片实时透传，客户端得到一段完整思考。
+ * 规则：
+ * 1) 最小 delta：没有载荷的字段一律去掉——空串、null、空数组。这是碎片化的根因修复
+ *    （2026-12 用真实流复现）：客户端若用 `tool_calls != null` 判断工具调用（ZCode 即如此），
+ *    每片都带的 `tool_calls:[]` 会被当成一次工具调用，把刚打开的思考块立刻关掉，
+ *    结果每个思考分片一条独立条目。官方客户端在入口按「有载荷才处理」判断，不受其影响；
+ *    网关改不了客户端入口，只能在出口把流还原成标准的最小 delta；
+ * 2) role 仅保留首个分片，其后一律剥离；
+ * 3) 思考=关闭（suppressReasoning）：reasoning_content 一律剥离——上游对 onlyReasoning
+ *    模型不接受关闭思考（官方客户端会直接拒绝），只能出口侧隐藏，思考仍发生并计费；
+ * 4) 思考=默认：首个非空 content 分片到达后思考块视为已完成，其后 reasoning_content
+ *    一律剥离，思考块不重开；首个正文分片之前的思考分片实时透传，客户端得到一段完整思考。
  *
  * 返回：未命中任何剥离规则时原样返回入参（保持字节保真），否则返回重建后的分片。
  */
@@ -860,17 +864,25 @@ export function normalizeChatChunk(chunk: UpstreamChunk, state: ChatStreamNormSt
   const delta = choices[0]?.delta
   if (!delta || typeof delta !== 'object') return chunk
   const src = delta as Record<string, unknown>
-  const outDelta: Record<string, unknown> = { ...src }
+  const outDelta: Record<string, unknown> = {}
   let changed = false
+  for (const [key, value] of Object.entries(src)) {
+    const hasPayload = typeof value === 'string' ? value !== '' : Array.isArray(value) ? value.length > 0 : value !== null && value !== undefined
+    if (!hasPayload) {
+      changed = true
+      continue
+    }
+    outDelta[key] = value
+  }
   if ('role' in outDelta) {
     if (state.roleSeen) {
       delete outDelta['role']
-      changed = true
     } else {
       state.roleSeen = true
     }
+    changed = true
   }
-  if ('reasoning_content' in outDelta && (suppressReasoning || state.thinkingCompleted || outDelta['reasoning_content'] === '')) {
+  if ('reasoning_content' in outDelta && (suppressReasoning || state.thinkingCompleted)) {
     delete outDelta['reasoning_content']
     changed = true
   }
