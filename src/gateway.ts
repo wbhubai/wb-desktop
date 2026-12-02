@@ -1404,6 +1404,7 @@ async function handleChatCompletions(req: IncomingMessage, res: ServerResponse, 
   let reasoningChars = 0
   const streamNormState = { thinkingCompleted: false, roleSeen: false }
   let accumulatedReasoning = ''
+  let hasToolCalls = false
   const emit = (event: string): void => {
     if (!res.writableEnded) res.write(event)
   }
@@ -1415,6 +1416,7 @@ async function handleChatCompletions(req: IncomingMessage, res: ServerResponse, 
         const parsed = JSON.parse(dataLine.slice(5)) as UpstreamChunk
         if (parsed.usage) streamUsage = parsed.usage // usage 随最后一个 chunk 到达，留作收尾记账
         const delta = parsed.choices?.[0]?.delta
+        if (delta?.tool_calls && delta.tool_calls.length > 0) hasToolCalls = true
         if (delta?.content) contentChars += delta.content.length
         if (delta?.reasoning_content) {
           reasoningChars += delta.reasoning_content.length
@@ -1424,7 +1426,8 @@ async function handleChatCompletions(req: IncomingMessage, res: ServerResponse, 
         // 否则剥离会污染 reasoningChars / accumulatedReasoning 的统计与空响应回填
         const normalized = normalizeChatChunk(parsed as UpstreamChunk, streamNormState, suppressReasoning)
         if (normalized !== (parsed as unknown)) outbound = `data: ${JSON.stringify(normalized)}\n\n`
-        if (parsed.choices?.[0]?.finish_reason && contentChars === 0 && reasoningChars > 0 && !res.writableEnded) {
+        // 工具调用回合不需要正文；只有纯思考响应才回填 banner，避免 Agent 工具步骤被误标为“未产出最终回答”
+        if (parsed.choices?.[0]?.finish_reason && contentChars === 0 && reasoningChars > 0 && !hasToolCalls && !res.writableEnded) {
           const base = JSON.parse(dataLine.slice(5)) as Record<string, unknown>
           const baseChoices = base['choices'] as Record<string, unknown>[] | undefined
           emit(`data: ${JSON.stringify({
