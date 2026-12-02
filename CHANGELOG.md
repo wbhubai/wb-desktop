@@ -2,6 +2,12 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本遵循语义化版本。
 
+## [0.2.9] - 2026-12-02
+
+### 修复
+
+- **思考仍被空工具调用字段打碎**：wb 上游每个流式分片都携带 `tool_calls: []`、`function_call: null` 等空值字段；ZCode 用 `tool_calls != null` 判断工具调用，空数组也会关闭刚打开的思考块，导致每个思考分片显示成独立条目。网关现在先剥离空串、`null`、空数组字段，再按既有规则转发，让思考分片连续输出。真实流验证（glm-5.3-flash + ZCode）：思考条目 72 / 85 / 6 均降为 1，思考与正文内容、usage、finish_reason 不丢
+
 ## [0.2.8] - 2026-11-26
 
 ### 修复
