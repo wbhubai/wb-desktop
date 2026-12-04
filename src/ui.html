@@ -49,11 +49,12 @@
   tr[data-runlog],tr[data-oplog] { cursor:pointer; }
   .ack-overlay { position:fixed; inset:0; background:rgba(0,0,0,.68); display:none; align-items:center; justify-content:center; z-index:99; }
   .ack-overlay .card { max-width:540px; width:92%; max-height:80vh; overflow:auto; }
-  /* 模型清单上游分组 */
-  .grp-head { display:flex; align-items:center; gap:8px; padding:6px 8px; margin-top:10px; cursor:pointer; border-radius:6px; user-select:none; }
-  .grp-head:hover { background:#1d2230; }
+  /* 卡片内页签：A 区上游账号 / B 区模型清单共用同套样式 */
+  .subtabs { display:flex; gap:6px; flex-wrap:wrap; }
+  .subtab { background:none; border:1px solid var(--line); color:var(--dim); padding:6px 14px; border-radius:6px; cursor:pointer; font-size:13px; }
+  .subtab:hover { color:var(--fg); }
+  .subtab.active { background:#1d2230; color:var(--fg); border-color:var(--acc); }
   .grp-count { background:#262b36; color:var(--dim); border-radius:10px; padding:1px 8px; font-size:12px; }
-  .grp-toggle { margin-left:auto; color:var(--acc); font-size:12px; }
   .mono { font-family:Consolas, Menlo, monospace; }
 </style>
 </head>
@@ -115,55 +116,53 @@
   </section>
   <section class="tab-page" id="tab-gateway">
     <div class="card"><h3>A · 上游账号</h3>
-      <details>
-        <summary>A1 · WorkBuddy（积分计费）</summary>
-        <div style="margin-top:8px">
-          <div class="row">
-            <span class="muted">使用账号</span>
-            <select id="gwAccount" style="min-width:200px"></select>
-            <span class="muted">思考</span>
-            <select id="gwThinking">
-              <option value="default">默认</option>
-              <option value="disabled">关闭</option>
-            </select>
-            <button class="act" id="gwSaveAccountBtn" data-act="gw-account-save">保存</button>
-          </div>
-          <div class="row" style="margin-top:8px">
-            <span class="muted">模型获取</span>
-            <button class="ghost" data-act="gw-models-sync">同步官方目录（免费）</button>
-            <button class="ghost" data-act="gw-models-refresh">探测可用性（约 0.01 积分/个）</button>
-            <span class="muted">来源：官方 /v3/config + 真实调用自动学习 + 手动添加</span>
-          </div>
-          <div id="gwWbModelCatalog" style="margin-top:6px"></div>
-          <div class="row" style="margin-top:6px">
-            <input id="gwModelAdd" style="flex:1" placeholder="手动添加 wb 模型 ID（如 kimi-k3）">
-            <button class="ghost" data-act="gw-model-add">添加</button>
-          </div>
-          <div class="muted wbstate" data-state="gw" style="margin-top:4px; min-height:18px"></div>
+      <div class="subtabs">
+        <button class="subtab" data-act="aup-tab" data-key="wb" id="aupTabWb">WorkBuddy · 积分计费</button>
+        <button class="subtab" data-act="aup-tab" data-key="zai" id="aupTabZai">Zai Coding · 包月</button>
+      </div>
+      <div id="aupWb" style="margin-top:10px">
+        <div class="row">
+          <span class="muted">使用账号</span>
+          <select id="gwAccount" style="min-width:200px"></select>
+          <span class="muted">思考</span>
+          <select id="gwThinking">
+            <option value="default">默认</option>
+            <option value="disabled">关闭</option>
+          </select>
+          <button class="act" id="gwSaveAccountBtn" data-act="gw-account-save">保存</button>
         </div>
-      </details>
-      <details>
-        <summary id="gwZaiSummary">A2 · Zai Coding（智谱 GLM 包月·国产区）</summary>
-        <div style="margin-top:8px">
-          <div class="row">
-            <span class="muted">API Key</span>
-            <input id="gwZaiKey" type="password" style="flex:1" placeholder="sk-…（仅存本机 gateway.json，不写入日志）">
-            <button class="ghost" data-act="gw-zai-key-show">显示</button>
-            <button class="act" data-act="gw-zai-key-save">保存</button>
-          </div>
-          <div class="row" style="margin-top:8px">
-            <button class="ghost" data-act="gw-zai-sync">拉取模型</button>
-            <button class="ghost" data-act="gw-zai-quota">查额度</button>
-            <button class="ghost" data-act="gw-zai-disable">停用并清除 zai 模型</button>
-            <span class="muted wbstate" data-state="gwzai" style="min-height:18px"></span>
-          </div>
-          <div id="gwZaiQuota" style="margin-top:6px"></div>
-          <div id="gwZaiModels" style="margin-top:6px"></div>
-          <p class="muted" style="margin-top:6px">
-            模型以 <code>zai/</code> 前缀出现在总清单；调用时 model 填 <code>zai/&lt;模型id&gt;</code>，不计 wb 积分、按智谱套餐计。客户端无需改 baseURL 与虚拟 Key。
-          </p>
+        <div class="row" style="margin-top:8px">
+          <span class="muted">模型获取</span>
+          <button class="ghost" data-act="gw-models-sync">同步官方目录（免费）</button>
+          <button class="ghost" data-act="gw-models-refresh">探测可用性（约 0.01 积分/个）</button>
+          <span class="muted">来源：官方 /v3/config + 真实调用自动学习 + 手动添加</span>
         </div>
-      </details>
+        <div id="gwWbModelCatalog" style="margin-top:6px"></div>
+        <div class="row" style="margin-top:6px">
+          <input id="gwModelAdd" style="flex:1" placeholder="手动添加 wb 模型 ID（如 kimi-k3）">
+          <button class="ghost" data-act="gw-model-add">添加</button>
+        </div>
+        <div class="muted wbstate" data-state="gw" style="margin-top:4px; min-height:18px"></div>
+      </div>
+      <div id="aupZai" style="margin-top:10px; display:none">
+        <div class="row">
+          <span class="muted">API Key</span>
+          <input id="gwZaiKey" type="password" style="flex:1" placeholder="sk-…（仅存本机 gateway.json，不写入日志）">
+          <button class="ghost" data-act="gw-zai-key-show">显示</button>
+          <button class="act" data-act="gw-zai-key-save">保存</button>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <button class="ghost" data-act="gw-zai-sync">拉取模型</button>
+          <button class="ghost" data-act="gw-zai-quota">查额度</button>
+          <button class="ghost" data-act="gw-zai-disable">停用并清除 zai 模型</button>
+          <span class="muted wbstate" data-state="gwzai" style="min-height:18px"></span>
+        </div>
+        <div id="gwZaiQuota" style="margin-top:6px"></div>
+        <div id="gwZaiModels" style="margin-top:6px"></div>
+        <p class="muted" style="margin-top:6px">
+          模型以 <code>zai/</code> 前缀出现在 B 区清单；调用时 model 填 <code>zai/&lt;模型id&gt;</code>，不计 wb 积分、按智谱套餐计。客户端无需改 baseURL 与虚拟 Key。
+        </p>
+      </div>
     </div>
 
     <div class="card"><h3>B · 网关代理</h3>
@@ -175,10 +174,14 @@
       </div>
       <div class="muted wbstate" data-state="gw" style="margin-top:4px"></div>
       <div class="row" style="margin-top:8px">
-        <input id="gwModelSearch" style="flex:1" placeholder="搜索模型 ID / 名称…" oninput="gwModelSearchInput()">
-        <span class="muted" id="gwModelStats"></span>
-        <span class="muted">总清单 = 客户端 GET /v1/models；增删改在 A 区对应上游操作</span>
+        <div class="subtabs">
+          <button class="subtab" data-act="model-tab" data-key="wb" id="modelTabWb">WorkBuddy · 积分计费</button>
+          <button class="subtab" data-act="model-tab" data-key="zai" id="modelTabZai">Zai Coding · 包月</button>
+        </div>
+        <input id="gwModelSearch" style="flex:1; min-width:180px" placeholder="搜索模型 ID / 名称（跨上游）…" oninput="gwModelSearchInput()">
+        <button class="ghost" id="gwModelCollapse" data-act="gw-models-collapse" style="display:none">收起</button>
       </div>
+      <div class="muted" style="margin-top:4px"><span id="gwModelStats"></span> · 总清单 = 客户端 GET /v1/models；增删改在 A 区对应上游操作</div>
       <div id="gwModelCatalog" style="margin-top:6px"></div>
       <p class="muted" style="margin-top:8px">
         接入：baseURL <code id="gwBaseHint">http://127.0.0.1:3081/v1</code>（OpenAI 格式 /chat/completions，或 Anthropic 格式 /v1/messages），API Key 填上方虚拟 Key。wb 模型积分按官方口径实时扣除（与 App 内一致）；<b>zai/ 前缀模型由智谱 Key 计费</b>。可用模型以总清单为准（/v1/models）。
@@ -547,8 +550,8 @@ function renderZai(r) {
   keyInput.value = '';
   keyInput.placeholder = r.hasZaiKey ? ('已保存 ' + (r.zaiApiKeyMasked || '') + '（输入新值可更换）') : 'sk-…（仅存本机 gateway.json，不写入日志）';
   const zaiModels = (r.modelCatalog || []).filter(function (m) { return String(m.id).indexOf('zai/') === 0; });
-  document.getElementById('gwZaiSummary').innerHTML = 'A2 · Zai Coding（智谱 GLM 包月·国产区）&nbsp;' +
-    (r.hasZaiKey ? '<span class="tag ok">已启用 · ' + zaiModels.length + ' 个模型</span>' : '<span class="tag">未配置</span>');
+  document.getElementById('aupTabZai').innerHTML = 'Zai Coding · 包月' +
+    (r.hasZaiKey ? ' <span class="tag ok">已启用 · ' + zaiModels.length + '</span>' : ' <span class="tag">未配置</span>');
   const el = document.getElementById('gwZaiModels');
   el.innerHTML = zaiModels.length
     ? '<div class="muted">zai 模型 ' + zaiModels.length + ' 个 · 在 B 区模型清单查看（zai/ 前缀）</div>'
@@ -619,18 +622,34 @@ async function gwZaiQuota(btn) {
   } catch (e) { wbState('zai 额度查询失败', 'gwzai'); btn.textContent = '查询失败'; }
   setTimeout(function () { btn.textContent = '查额度'; }, 1500);
 }
-// 模型清单 UI 状态：搜索词 + 各分组展开态，localStorage 持久化（刷新不丢）
+// 模型清单 UI 状态：搜索词 + 模型页签 + A 区上游页签 + 各页签展开态，localStorage 持久化
 function modelUiState() {
-  const st = { q: '', groups: { wb: false, zai: false } };
+  const st = { q: '', expanded: { wb: false, zai: false }, modelTab: 'wb', aupTab: 'wb' };
   try {
     const saved = JSON.parse(localStorage.getItem('wb-model-ui') || '{}');
     if (typeof saved.q === 'string') st.q = saved.q;
-    if (saved.groups && typeof saved.groups.wb === 'boolean' && typeof saved.groups.zai === 'boolean') st.groups = saved.groups;
+    if (saved.expanded && typeof saved.expanded.wb === 'boolean' && typeof saved.expanded.zai === 'boolean') st.expanded = saved.expanded;
+    if (saved.modelTab === 'wb' || saved.modelTab === 'zai') st.modelTab = saved.modelTab;
+    if (saved.aupTab === 'wb' || saved.aupTab === 'zai') st.aupTab = saved.aupTab;
   } catch (e) {}
   return st;
 }
 function saveModelUiState(st) {
   try { localStorage.setItem('wb-model-ui', JSON.stringify(st)); } catch (e) {}
+}
+/** A 区上游页签（wb/zai 配置面板），save=false 用于启动时恢复不落盘 */
+function switchAupTab(key, save) {
+  if (key !== 'wb' && key !== 'zai') key = 'wb';
+  if (save !== false) { const st = modelUiState(); st.aupTab = key; saveModelUiState(st); }
+  document.getElementById('aupWb').style.display = key === 'wb' ? '' : 'none';
+  document.getElementById('aupZai').style.display = key === 'zai' ? '' : 'none';
+  document.getElementById('aupTabWb').classList.toggle('active', key === 'wb');
+  document.getElementById('aupTabZai').classList.toggle('active', key === 'zai');
+}
+function switchModelTab(key) {
+  if (key !== 'wb' && key !== 'zai') key = 'wb';
+  const st = modelUiState(); st.modelTab = key; saveModelUiState(st);
+  renderModelCatalog(window.__modelCatalogFull || []);
 }
 let __modelSearchTimer = null;
 function gwModelSearchInput() {
@@ -640,7 +659,7 @@ function gwModelSearchInput() {
   clearTimeout(__modelSearchTimer);
   __modelSearchTimer = setTimeout(function () { renderModelCatalog(window.__modelCatalogFull || []); }, 150);
 }
-/** 组内排序：搜索命中过滤后的条目；「能力」表头三态倍率排序（默认 → 正序 → 倒序 → 默认），无倍率沉底 */
+/** 组内排序：「能力」表头三态倍率排序（默认 → 正序 → 倒序 → 默认），无倍率沉底 */
 function sortModelItems(items) {
   if (window.__modelSort !== 'asc' && window.__modelSort !== 'desc') return items;
   const dir = window.__modelSort === 'asc' ? 1 : -1;
@@ -665,47 +684,49 @@ function renderModelCatalog(catalog) {
   const stats = document.getElementById('gwModelStats');
   if (stats) stats.textContent = '共 ' + catalog.length + ' 个 · wb ' + wb.length + ' · zai ' + zai.length;
   const a1 = document.getElementById('gwWbModelCatalog');
-  if (a1) a1.innerHTML = '<div class="muted">wb 模型 ' + wb.length + ' 个 · 在下方 B 区模型清单查看/管理</div>';
-  if (!catalog.length) {
-    el.innerHTML = '<div class="muted">清单为空——点 A1「同步官方目录」拉取官方模型列表</div>';
+  if (a1) a1.innerHTML = '<div class="muted">wb 模型 ' + wb.length + ' 个 · 在 B 区「WorkBuddy」页签查看/管理</div>';
+  const q = st.q.trim().toLowerCase();
+  const match = function (m) {
+    return q === '' || String(m.id).toLowerCase().indexOf(q) !== -1 || String(m.name || '').toLowerCase().indexOf(q) !== -1;
+  };
+  const wbHit = q === '' ? null : wb.filter(match).length;
+  const zaiHit = q === '' ? null : zai.filter(match).length;
+  // 页签徽标：平时显示总数，搜索时显示 命中/总数
+  const setTab = function (id, base, total, hit) {
+    const btn = document.getElementById(id);
+    if (!btn) return;
+    btn.classList.toggle('active', st.modelTab === id.replace('modelTab', '').toLowerCase());
+    btn.innerHTML = base + ' <span class="grp-count">' + (hit === null ? total : hit + ' / ' + total) + '</span>';
+  };
+  setTab('modelTabWb', 'WorkBuddy · 积分计费', wb.length, wbHit);
+  setTab('modelTabZai', 'Zai Coding · 包月', zai.length, zaiHit);
+  const collapseBtn = document.getElementById('gwModelCollapse');
+  const sortMark = window.__modelSort === 'asc' ? ' ▲' : window.__modelSort === 'desc' ? ' ▼' : '';
+  if (q !== '') {
+    // 跨上游搜索：合并命中（wb 在前 zai 在后），带上游徽标列
+    collapseBtn.style.display = 'none';
+    const items = sortModelItems(wb.filter(match)).concat(sortModelItems(zai.filter(match)));
+    el.innerHTML = items.length
+      ? '<table><tr><th>ID</th><th>上游</th><th>名称</th><th data-act="gw-model-sort" style="cursor:pointer" title="点击按倍率正序 / 倒序排序（再点一次恢复默认顺序）">能力' + sortMark + '</th><th>上下文/输出</th><th>标签</th><th>来源类型</th><th>最近调用成功</th><th></th></tr>' +
+        items.map(function (m) { return modelCatalogRow(m, true); }).join('') + '</table>'
+      : '<div class="muted">无匹配「' + esc(st.q.trim()) + '」的模型</div>';
     return;
   }
-  const q = st.q.trim().toLowerCase();
-  const groups = [
-    { key: 'wb', title: 'WorkBuddy · 积分计费', items: wb },
-    { key: 'zai', title: 'Zai Coding · 包月', items: zai },
-  ];
-  let html = '';
-  for (let gi = 0; gi < groups.length; gi++) {
-    const g = groups[gi];
-    // 搜索时强制展开只看命中；无搜索按各分组自己的展开态
-    const expanded = q !== '' ? true : st.groups[g.key];
-    let items = q === ''
-      ? g.items
-      : g.items.filter(function (m) {
-          return String(m.id).toLowerCase().indexOf(q) !== -1 || String(m.name || '').toLowerCase().indexOf(q) !== -1;
-        });
-    items = sortModelItems(items);
-    const COLLAPSED = 5;
-    const visible = expanded ? items : items.slice(0, COLLAPSED);
-    const hidden = items.length - visible.length;
-    const countBadge = q !== '' && items.length !== g.items.length ? items.length + ' / ' + g.items.length : g.items.length;
-    const sortMark = window.__modelSort === 'asc' ? ' ▲' : window.__modelSort === 'desc' ? ' ▼' : '';
-    html += '<div class="grp-head" data-act="gw-group-head" data-group="' + g.key + '">' +
-      '<b>' + g.title + '</b><span class="grp-count">' + countBadge + '</span>' +
-      '<span class="muted">' + (g.key === 'wb' ? '积分按官方口径扣除' : 'zai/ 前缀 · 智谱 Key 计费') + '</span>' +
-      '<span class="grp-toggle">' + (expanded ? '收起' : '展开') + '</span></div>';
-    if (!items.length) {
-      html += '<div class="muted" style="margin:2px 0 8px">' + (g.items.length ? '无匹配「' + esc(st.q.trim()) + '」的模型' : '暂无模型——在 A 区配置并拉取') + '</div>';
-      continue;
-    }
-    html += '<table><tr><th>ID</th><th>名称</th><th data-act="gw-model-sort" style="cursor:pointer" title="点击按倍率正序 / 倒序排序（再点一次恢复默认顺序）">能力' + sortMark + '</th><th>上下文/输出</th><th>标签</th><th>来源类型</th><th>最近调用成功</th><th></th></tr>' +
-      visible.map(function (m) { return modelCatalogRow(m); }).join('') + '</table>' +
-      (hidden > 0 ? '<div class="row" style="margin-top:4px"><button class="ghost" data-act="gw-models-toggle" data-group="' + g.key + '">展开其余 ' + hidden + ' 个</button></div>' : '');
+  const key = st.modelTab;
+  const items = sortModelItems(key === 'wb' ? wb : zai);
+  const expanded = !!st.expanded[key];
+  const visible = expanded ? items : items.slice(0, 5);
+  const hidden = items.length - visible.length;
+  collapseBtn.style.display = expanded && hidden === 0 ? '' : 'none';
+  if (!items.length) {
+    el.innerHTML = '<div class="muted">暂无模型——在 A 区对应上游配置并拉取</div>';
+    return;
   }
-  el.innerHTML = html;
+  el.innerHTML = '<table><tr><th>ID</th><th>名称</th><th data-act="gw-model-sort" style="cursor:pointer" title="点击按倍率正序 / 倒序排序（再点一次恢复默认顺序）">能力' + sortMark + '</th><th>上下文/输出</th><th>标签</th><th>来源类型</th><th>最近调用成功</th><th></th></tr>' +
+    visible.map(function (m) { return modelCatalogRow(m, false); }).join('') + '</table>' +
+    (hidden > 0 ? '<div class="row" style="margin-top:4px"><button class="ghost" data-act="gw-models-toggle" data-key="' + key + '">展开其余 ' + hidden + ' 个</button></div>' : '');
 }
-function modelCatalogRow(m) {
+function modelCatalogRow(m, withProvider) {
   const sourceLabel = { remote: '官方', builtin: '内置', manual: '手动', learned: '调用学习' };
   const ctxText = m.contextWindow
     ? (m.contextWindow / 1000).toFixed(0) + 'K' + (m.maxOutputTokens ? ' / ' + (m.maxOutputTokens / 1000).toFixed(0) + 'K' : '')
@@ -716,6 +737,7 @@ function modelCatalogRow(m) {
   if (m.toolCall) meta.push('工具');
   return '<tr>' +
     '<td class="mono"><b>' + esc(m.id) + '</b></td>' +
+    (withProvider ? '<td>' + (String(m.id).indexOf('zai/') === 0 ? '<span class="tag ok">zai</span>' : '<span class="tag">wb</span>') + '</td>' : '') +
     '<td>' + esc(m.name || '') + '</td>' +
     '<td>' + esc(meta.join(' · ')) + '</td>' +
     '<td>' + esc(ctxText) + '</td>' +
@@ -725,12 +747,20 @@ function modelCatalogRow(m) {
     '<td>' + (m.source === 'manual' ? '<button class="ghost" data-act="gw-model-del" data-id="' + esc(m.id) + '">移除</button>' : '') + '</td>' +
     '</tr>';
 }
-/** 分组标题栏 / 底部「展开其余」统一入口：按 data-group 翻转该组展开态 */
-function gwModelsToggle(btn) {
-  const key = btn.dataset.group;
+/** 模型页签展开（底部「展开其余」）/ 收起（工具栏「收起」），两动作分离避免共用翻转出歧义 */
+function gwModelsExpand(btn) {
+  const key = btn.dataset.key || modelUiState().modelTab;
   if (key !== 'wb' && key !== 'zai') return;
   const st = modelUiState();
-  st.groups[key] = !st.groups[key];
+  st.expanded[key] = true;
+  saveModelUiState(st);
+  renderModelCatalog(window.__modelCatalogFull || []);
+}
+function gwModelsCollapse(btn) {
+  const key = btn.dataset.key || modelUiState().modelTab;
+  if (key !== 'wb' && key !== 'zai') return;
+  const st = modelUiState();
+  st.expanded[key] = false;
   saveModelUiState(st);
   renderModelCatalog(window.__modelCatalogFull || []);
 }
@@ -906,8 +936,10 @@ document.addEventListener('click', async (ev) => {
       case 'gw-key-copy': await navigator.clipboard.writeText(document.getElementById('gwKey').value); break;
       case 'gw-key-rotate': await gwRotateKey(); break;
       case 'gw-models-sync': await gwSyncModels(btn); break;
-      case 'gw-models-toggle': await gwModelsToggle(btn); break;
-      case 'gw-group-head': gwModelsToggle(btn); break;
+      case 'gw-models-toggle': gwModelsExpand(btn); break;
+      case 'gw-models-collapse': gwModelsCollapse(btn); break;
+      case 'aup-tab': switchAupTab(btn.dataset.key); break;
+      case 'model-tab': switchModelTab(btn.dataset.key); break;
       case 'gw-model-sort':
         window.__modelSort = window.__modelSort === 'asc' ? 'desc' : (window.__modelSort === 'desc' ? null : 'asc');
         renderModelCatalog(window.__modelCatalogFull || []);
@@ -944,6 +976,7 @@ async function initDisclaimer() {
 }
 renderOpOutputs();
 switchTab(currentTab());
+switchAupTab(modelUiState().aupTab, false);
 initDisclaimer();
 loadWb();
 loadGateway();
