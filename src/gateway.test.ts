@@ -10,6 +10,7 @@ import {
   effectiveRewrites,
   estimateAnthropicInputTokens,
   fetchZaiCatalog,
+  fetchZaiQuota,
   learnModelInCatalog,
   mapUpstreamError,
   maskSecret,
@@ -379,6 +380,90 @@ describe('zai provider routing', () => {
   })
 })
 
+describe('fetchZaiQuota（套餐额度查询）', () => {
+  function withFetch(handler: (input: unknown) => Response | Promise<Response>): void {
+    globalThis.fetch = (async (input: unknown) => handler(input)) as typeof fetch
+  }
+  function restoreFetch(): void {
+    globalThis.fetch = originalFetch
+  }
+  const originalFetch = globalThis.fetch
+  const config = { virtualKey: 'k', models: [], zaiBaseUrl: 'https://zai.test/v4', zaiApiKey: 'sk-test' }
+
+  it('未配置 Key 与无效 baseUrl 报可读错误', async () => {
+    const noKey = await fetchZaiQuota({ virtualKey: 'k', models: [], zaiBaseUrl: 'https://zai.test/v4' })
+    expect(noKey.error).toContain('未配置')
+    const badUrl = await fetchZaiQuota({ virtualKey: 'k', models: [], zaiBaseUrl: '::not-a-url::', zaiApiKey: 'sk' })
+    expect(badUrl.error).toContain('zaiBaseUrl')
+  })
+
+  it('解析 TOKENS/CREDIT 窗口、跳过未知 type、ratio 与绝对值两种百分比都能归一', async () => {
+    let requestedUrl = ''
+    withFetch((input) => {
+      requestedUrl = String(input)
+      return new Response(JSON.stringify({
+        data: {
+          planName: 'GLM Coding Plan',
+          limits: [
+            { type: 'TOKENS_LIMIT', used: 7000, limit: 10000, nextResetTime: 1796352000000 },
+            { type: 'CREDIT_LIMIT', current: 25, quota: 100, percent: 25 },
+            { type: 'TOKENS_LIMIT', current: 500, max: 1000, ratio: 0.5 }, // ratio(0-1) 形态
+            { type: 'CREDIT_LIMIT', used: 620, remaining: 380, percent: 62, nextResetTime: Date.now() + 3 * 3_600_000 }, // 部分套餐形态：不回传 limit
+            { type: 'TIME_LIMIT', current: 3, limit: 10 }, // MCP 窗口，跳过
+            'garbage',
+          ],
+        },
+      }), { status: 200 })
+    })
+    try {
+      const result = await fetchZaiQuota(config)
+      expect('error' in result).toBe(false)
+      if (!('error' in result)) {
+      expect(requestedUrl).toBe('https://zai.test/api/monitor/usage/quota/limit')
+      expect(result.plan).toBe('GLM Coding Plan')
+      expect(result.limits).toHaveLength(4)
+      const tokens = result.limits[0]!
+      expect(tokens.label).toBe('Token 窗口')
+      expect(tokens.used).toBe(7000)
+      expect(tokens.limit).toBe(10000)
+      expect(tokens.remaining).toBe(3000) // limit-used 推得
+      expect(tokens.percent).toBe(70)
+      expect(tokens.nextResetAt).toBe(1796352000000)
+      expect(result.limits[1]!.percent).toBe(25)
+      expect(result.limits[1]!.remaining).toBe(75)
+      expect(result.limits[2]!.percent).toBe(50) // 0.5 ratio → 50%
+      // 部分套餐形态：无 limit → used+remaining 推得 1000；3h 后重置 → 命名「5 小时窗口」
+      const lite = result.limits[3]!
+      expect(lite.limit).toBe(1000)
+      expect(lite.remaining).toBe(380)
+      expect(lite.percent).toBe(62)
+      expect(lite.label).toBe('5 小时窗口')
+      }
+    } finally {
+      restoreFetch()
+    }
+  })
+
+  it('上游 401 与空 limits 都转为可读错误', async () => {
+    withFetch(() => new Response('{"error":"bad key"}', { status: 401 }))
+    try {
+      const unauthorized = await fetchZaiQuota(config)
+      expect('error' in unauthorized).toBe(true)
+    } finally {
+      restoreFetch()
+    }
+    withFetch(() => new Response(JSON.stringify({ data: { limits: [] } }), { status: 200 }))
+    try {
+      const empty = await fetchZaiQuota(config)
+      expect('error' in empty).toBe(true)
+      if (!('error' in empty)) throw new Error('unreachable')
+      expect(empty.error).toContain('未识别出任何套餐窗口')
+    } finally {
+      restoreFetch()
+    }
+  })
+})
+
 describe('dual-endpoint catalog', () => {
   it('parseEnterpriseModels: 无后缀 credits 与上下文字段', () => {
     const parsed = parseEnterpriseModels({
@@ -511,6 +596,38 @@ describe('usage summary', () => {
     const summary = summarizeUsage([], now)
     expect(summary.requests).toBe(0)
     expect(summary.byModel).toEqual([])
+  })
+
+  it('zai 条目记入 s.zai 小计：不进 wb 积分、不触发含未知、排在 wb 行之后', () => {
+    function zaiEntry(ts: number, promptTokens: number, completionTokens: number, ok = true): UsageEntry {
+      return { ts, account: 'zai', model: 'zai/glm-5.3-flash', promptTokens, completionTokens, credit: null, ok }
+    }
+    const summary = summarizeUsage([
+      entry(at(10, 30, 9, 0), 'glm-5.3-flash', 2.5),
+      zaiEntry(at(10, 30, 9, 5), 30000, 500),
+      zaiEntry(at(10, 30, 9, 6), 20000, 400, false),
+    ], now)
+    // zai 小计
+    expect(summary.zai.requests).toBe(2)
+    expect(summary.zai.promptTokens).toBe(50000)
+    expect(summary.zai.completionTokens).toBe(900)
+    // wb 积分口径不受 zai 条目影响：无 wb 失败 → 不含未知
+    expect(summary.credit).toBe(2.5)
+    // byModel：wb 行在前，zai 行在后且带 provider
+    expect(summary.byModel.map((row) => row.model)).toEqual(['glm-5.3-flash', 'zai/glm-5.3-flash'])
+    const zaiRow = summary.byModel[1]!
+    expect(zaiRow.provider).toBe('zai')
+    expect(zaiRow.credit).toBe(0)
+    expect(zaiRow.todayRequests).toBe(2)
+  })
+
+  it('wb 失败请求仍触发含未知（与 zai 无关的口径）', () => {
+    const summary = summarizeUsage([
+      entry(at(10, 30, 9, 0), 'glm-5.3-flash', 1),
+      entry(at(10, 30, 9, 1), 'hy3', null, false),
+    ], now)
+    expect(summary.credit).toBeNull()
+    expect(summary.zai.requests).toBe(0)
   })
 })
 

@@ -30,11 +30,15 @@ import { currentAccounts, loadAccounts, readConfig, readList, writeConfig, dataF
 // Bundled by esbuild (build.mjs define); in tsx dev mode falls back to reading the file.
 declare const __UI_HTML__: string | undefined
 declare const __APP_VERSION__: string | undefined
-import { activeGatewayAccount, disableZai, gatewayConfig, handleGateway, maskSecret, probeModel, recentUsage, refreshRemoteRules, saveGatewayConfig, syncModelCatalog, syncZaiModels, usageSummary, type ModelInfo } from './gateway.ts'
+import { activeGatewayAccount, disableZai, fetchZaiQuota, gatewayConfig, handleGateway, maskSecret, probeModel, recentUsage, refreshRemoteRules, saveGatewayConfig, syncModelCatalog, syncZaiModels, usageSummary, type ModelInfo, type ZaiQuota } from './gateway.ts'
 import { startBackgroundLoops } from './loops.ts'
 
 const startedAt = Date.now()
 let controlPort = 0
+
+// zai 套餐额度 30s 缓存：额度查询无需每次都打上游；失败不缓存便于立即重试
+const ZAI_QUOTA_CACHE_MS = 30_000
+let zaiQuotaCache: { value: ZaiQuota; expiresAt: number } | null = null
 
 async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown> | undefined> {
   const chunks: Buffer[] = []
@@ -228,6 +232,19 @@ export async function handle(req: IncomingMessage, res: ServerResponse): Promise
     }
     if (route === '/gateway/zai/disable' && method === 'POST') {
       return replyJson(res, 200, await disableZai())
+    }
+    if (route === '/gateway/zai/quota' && method === 'GET') {
+      // 套餐额度查询：上游打点不必每次都发，30s 内存缓存；缓存只在成功时更新
+      const config = await gatewayConfig()
+      if (!config.zaiApiKey) return replyJson(res, 400, { error: '未配置 Zai API Key' })
+      const now = Date.now()
+      if (zaiQuotaCache && zaiQuotaCache.expiresAt > now && !('error' in zaiQuotaCache.value)) {
+        return replyJson(res, 200, zaiQuotaCache.value)
+      }
+      const quota = await fetchZaiQuota(config)
+      if ('error' in quota) return replyJson(res, 503, { error: quota.error })
+      zaiQuotaCache = { value: quota, expiresAt: now + ZAI_QUOTA_CACHE_MS }
+      return replyJson(res, 200, quota)
     }
     if (route === '/gateway/models/refresh' && method === 'POST') {
       const active = await activeGatewayAccount()

@@ -108,7 +108,7 @@
     </div>
   </section>
   <section class="tab-page" id="tab-gateway">
-    <div class="card"><h3>A · 上游</h3>
+    <div class="card"><h3>A · 上游账号</h3>
       <details>
         <summary>A1 · WorkBuddy（积分计费）</summary>
         <div style="margin-top:8px">
@@ -147,9 +147,11 @@
           </div>
           <div class="row" style="margin-top:8px">
             <button class="ghost" data-act="gw-zai-sync">拉取模型</button>
+            <button class="ghost" data-act="gw-zai-quota">查额度</button>
             <button class="ghost" data-act="gw-zai-disable">停用并清除 zai 模型</button>
             <span class="muted wbstate" data-state="gwzai" style="min-height:18px"></span>
           </div>
+          <div id="gwZaiQuota" style="margin-top:6px"></div>
           <div id="gwZaiModels" style="margin-top:6px"></div>
           <p class="muted" style="margin-top:6px">
             模型以 <code>zai/</code> 前缀出现在总清单；调用时 model 填 <code>zai/&lt;模型id&gt;</code>，不计 wb 积分、按智谱套餐计。客户端无需改 baseURL 与虚拟 Key。
@@ -158,7 +160,7 @@
       </details>
     </div>
 
-    <div class="card"><h3>B · 数据面</h3>
+    <div class="card"><h3>B · 网关代理</h3>
       <div class="row">
         <span class="muted">虚拟 Key</span>
         <input id="gwKey" style="flex:1" readonly>
@@ -501,24 +503,28 @@ async function loadGateway() {
   const s = r.summary;
   let html = '';
   if (s && s.requests > 0) {
-    // 按 provider 分小计：wb 记积分，zai 记次数（套餐计费无积分口径）
-    const byZai = (s.byModel || []).filter(function (m) { return String(m.model).indexOf('zai/') === 0; });
-    const zaiReq = byZai.reduce(function (a, m) { return a + m.requests; }, 0);
-    const zaiTok = byZai.reduce(function (a, m) { return a + m.promptTokens + m.completionTokens; }, 0);
+    // 按 provider 分小计：wb 记积分，zai 包月只记次数与 tokens（服务端已算好 s.zai）
+    const zaiS = s.zai || { requests: 0, promptTokens: 0, completionTokens: 0 };
     html += '<div class="row" style="margin-bottom:8px">' +
       '<span class="tag ' + (s.errors > 0 ? 'warn' : 'ok') + '">累计 ' + s.requests + ' 次请求</span>' +
       '<span class="tag ok">成功 ' + s.ok + '</span>' +
       (s.errors > 0 ? '<span class="tag err">失败 ' + s.errors + '</span>' : '') +
-      '<span class="tag ' + (s.credit === null ? 'warn' : 'ok') + '">wb 积分扣费 ' + (s.credit === null ? '含未知（失败请求）' : fmtCredit(s.credit)) + '</span>' +
-      (zaiReq > 0 ? '<span class="tag">zai ' + zaiReq + ' 次 · ' + zaiTok + ' tokens</span>' : '') +
+      '<span class="tag ' + (s.credit === null ? 'warn' : 'ok') + '">wb 积分扣费 ' + (s.credit === null ? '含未知（wb 失败请求）' : fmtCredit(s.credit)) + '</span>' +
+      (zaiS.requests > 0 ? '<span class="tag">zai ' + zaiS.requests + ' 次 · ' + (zaiS.promptTokens + zaiS.completionTokens) + ' tokens（包月）</span>' : '') +
       '<span class="tag">输入 ' + s.promptTokens + ' / 输出 ' + s.completionTokens + ' tokens</span></div>';
-    html += '<table><tr><th>模型</th><th>请求</th><th>tokens(入+出)</th><th>积分</th><th>今日积分</th></tr>' +
-      s.byModel.map(m => '<tr><td>' + esc(m.model) + '</td><td>' + m.requests + '</td><td>' + m.promptTokens + ' + ' + m.completionTokens + '</td><td>' + fmtCredit(m.credit) + '</td><td>' + fmtCredit(m.todayCredit) + '</td></tr>').join('') + '</table>';
+    html += '<table><tr><th>模型</th><th>上游</th><th>请求</th><th>tokens(入+出)</th><th>积分</th><th>今日积分</th></tr>' +
+      s.byModel.map(function (m) {
+        const isZai = m.provider === 'zai' || String(m.model).indexOf('zai/') === 0;
+        const badge = isZai ? '<span class="tag ok">zai</span>' : '<span class="tag">wb</span>';
+        const creditCell = isZai ? '<span class="tag">包月</span>' : fmtCredit(m.credit);
+        const todayCell = isZai ? '<span class="tag">包月</span>' : fmtCredit(m.todayCredit);
+        return '<tr><td>' + esc(m.model) + '</td><td>' + badge + '</td><td>' + m.requests + '</td><td>' + m.promptTokens + ' + ' + m.completionTokens + '</td><td>' + creditCell + '</td><td>' + todayCell + '</td></tr>';
+      }).join('') + '</table>';
   }
   html += '<div class="muted" style="margin-top:10px">最近 ' + Math.min(usage.length, 30) + ' / ' + usage.length + ' 条调用明细</div>';
   const categoryLabel = { rate_limit_error: '限流', authentication_error: '鉴权', not_found_error: '不存在', invalid_request_error: '请求', overloaded_error: '过载', api_error: '服务端', client_aborted: '已取消' };
   html += '<table style="margin-top:4px"><tr><th>时间</th><th>账号</th><th>模型</th><th>tokens</th><th>积分</th><th>状态</th><th>分类</th></tr>' +
-    (usage.length ? usage.slice(0, 30).map(u => '<tr><td>' + new Date(u.ts).toLocaleTimeString() + '</td><td>' + esc(u.account) + '</td><td>' + esc(u.model) + '</td><td>' + (u.promptTokens || 0) + ' + ' + (u.completionTokens || 0) + '</td><td>' + (u.credit === null || u.credit === undefined ? '—' : u.credit) + '</td><td>' + (u.ok ? '<span class="tag ok">成功</span>' : '<span class="tag err" title="' + esc(u.error || '') + '">失败</span>') + '</td><td>' + (u.category ? '<span class="tag ' + (u.category === 'rate_limit_error' || u.category === 'client_aborted' ? 'warn' : 'err') + '">' + esc(categoryLabel[u.category] || u.category) + '</span>' : '') + '</td></tr>').join('') : '<tr><td colspan="7" class="muted">暂无调用记录</td></tr>') + '</table>';
+    (usage.length ? usage.slice(0, 30).map(u => { const isZai = u.account === 'zai' || String(u.model).indexOf('zai/') === 0; return '<tr><td>' + new Date(u.ts).toLocaleTimeString() + '</td><td>' + esc(u.account) + '</td><td>' + esc(u.model) + '</td><td>' + (u.promptTokens || 0) + ' + ' + (u.completionTokens || 0) + '</td><td>' + (isZai ? '<span class="tag">包月</span>' : (u.credit === null || u.credit === undefined ? '—' : u.credit)) + '</td><td>' + (u.ok ? '<span class="tag ok">成功</span>' : '<span class="tag err" title="' + esc(u.error || '') + '">失败</span>') + '</td><td>' + (u.category ? '<span class="tag ' + (u.category === 'rate_limit_error' || u.category === 'client_aborted' ? 'warn' : 'err') + '">' + esc(categoryLabel[u.category] || u.category) + '</span>' : '') + '</td></tr>'; }).join('') : '<tr><td colspan="7" class="muted">暂无调用记录</td></tr>') + '</table>';
   document.getElementById('gwUsage').innerHTML = html;
   } catch {}
 }
@@ -577,9 +583,41 @@ async function gwZaiDisable(btn) {
   try {
     await api('/gateway/zai/disable', 'POST', {});
     wbState('已停用：Key 已清除，zai 模型已移除', 'gwzai');
+    document.getElementById('gwZaiQuota').innerHTML = '';
     loadGateway();
   } catch (e) { wbState('停用失败', 'gwzai'); }
   setTimeout(function () { btn.textContent = '停用并清除 zai 模型'; }, 1500);
+}
+async function gwZaiQuota(btn) {
+  btn.textContent = '查询中…';
+  const el = document.getElementById('gwZaiQuota');
+  wbState('zai 套餐额度：GET {origin}/api/monitor/usage/quota/limit …', 'gwzai');
+  try {
+    const r = await api('/gateway/zai/quota');
+    if (r.error) {
+      wbState('zai 额度查询失败：' + r.error, 'gwzai');
+      el.innerHTML = '<div class="muted">套餐用量不可用（' + esc(r.error) + '）</div>';
+      btn.textContent = '查询失败';
+    } else {
+      const rows = (r.limits || []).map(function (w) {
+        const noPct = (w.percent === null || w.percent === undefined);
+        const percentText = noPct ? '不可用' : (w.percent + '%');
+        const bar = noPct ? '' :
+          '<div style="height:6px;background:var(--line,#2a3550);border-radius:3px;margin-top:4px"><div style="height:6px;border-radius:3px;width:' + w.percent + '%;background:' + (w.percent >= 90 ? '#e5484d' : (w.percent >= 70 ? '#f5a623' : '#46a758')) + '"></div></div>';
+        const reset = w.nextResetAt ? ' · ' + new Date(w.nextResetAt).toLocaleTimeString() + ' 重置' : '';
+        const used = (w.used === null || w.used === undefined) ? '—' : w.used;
+        const limit = (w.limit === null || w.limit === undefined) ? '—' : w.limit;
+        const remain = (w.remaining === null || w.remaining === undefined) ? '' : ' · 剩 ' + w.remaining;
+        return '<div style="margin-top:8px"><b>' + esc(w.label || w.type) + '</b> <span class="muted">' + used + ' / ' + limit + remain + ' · 已用 ' + percentText + reset + '</span>' + bar + '</div>';
+      }).join('');
+      el.innerHTML = (r.plan ? '<span class="tag ok">' + esc(r.plan) + '</span> ' : '') +
+        '<span class="muted">查询于 ' + new Date(r.fetchedAt).toLocaleTimeString() + '（30s 缓存）</span>' +
+        (rows || '<div class="muted">套餐用量不可用</div>');
+      wbState('zai 套餐额度已更新', 'gwzai');
+      btn.textContent = '已更新 ✓';
+    }
+  } catch (e) { wbState('zai 额度查询失败', 'gwzai'); btn.textContent = '查询失败'; }
+  setTimeout(function () { btn.textContent = '查额度'; }, 1500);
 }
 function renderModelCatalog(catalog) {
   const el = document.getElementById('gwModelCatalog');
@@ -842,6 +880,7 @@ document.addEventListener('click', async (ev) => {
       case 'gw-zai-key-save': await gwZaiKeySave(btn); break;
       case 'gw-zai-key-show': { const k = document.getElementById('gwZaiKey'); k.type = k.type === 'password' ? 'text' : 'password'; break; }
       case 'gw-zai-sync': await gwZaiSync(btn); break;
+      case 'gw-zai-quota': await gwZaiQuota(btn); break;
       case 'gw-zai-disable': await gwZaiDisable(btn); break;
       case 'gw-account-save': await gwSaveAccount(); break;
       case 'gw-sig-add': await gwAddSignature(btn); break;

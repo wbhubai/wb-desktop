@@ -507,6 +507,135 @@ export async function disableZai(): Promise<{ removed: number }> {
   return { removed: catalog.length - kept.length }
 }
 
+// ---- Zai 套餐额度查询（官方 /api/monitor/usage，包月窗口真实剩余）----
+
+/** 一个套餐用量窗口（5 小时/每周等）。字段多候选兼容——上游格式 2026 年内已变更过一次。 */
+export interface ZaiQuotaWindow {
+  /** 上游窗口类型原文（TOKENS_LIMIT / CREDIT_LIMIT / …） */
+  type: string
+  /** 展示名（中文优先，如「5 小时窗口」） */
+  label: string
+  /** 已用量（tokens 或积分点数，视 type 而定） */
+  used: number | null
+  /** 窗口上限 */
+  limit: number | null
+  /** 剩余量（上游直接给则用，否则由 limit-used 推得） */
+  remaining: number | null
+  /** 已用百分比 0-100；上游没给足字段时为 null（UI 显示「不可用」，绝不显示 0%） */
+  percent: number | null
+  /** 窗口重置时刻（epoch ms） */
+  nextResetAt: number | null
+}
+
+export interface ZaiQuota {
+  /** 套餐名（如 GLM Coding Plan），上游给不出则缺省 */
+  plan?: string
+  limits: ZaiQuotaWindow[]
+  /** 查询时刻 */
+  fetchedAt: number
+}
+
+/** 窗口展示名：按 type 映射常见窗口，未知的展示原文。 */
+function zaiWindowLabel(type: string): string {
+  const t = type.toLowerCase()
+  if (t.includes('5') || t.includes('hour')) return '5 小时窗口'
+  if (t.includes('week')) return '每周窗口'
+  if (t.includes('month')) return '每月窗口'
+  if (t.includes('credit')) return '积分点数窗口'
+  if (t.includes('token')) return 'Token 窗口'
+  return type
+}
+
+/** 从一条 limit 记录防御式提取数值：多候选字段名，取第一个有限数字。 */
+function zaiLimitNumber(entry: Record<string, unknown>, keys: string[]): number | null {
+  for (const key of keys) {
+    const value = entry[key]
+    if (typeof value === 'number' && Number.isFinite(value)) return value
+  }
+  return null
+}
+
+/** 从一条 limit 记录防御式提取文本（上游自带的窗口名优先于本地推断）。 */
+function zaiLimitText(entry: Record<string, unknown>, keys: string[]): string | null {
+  for (const key of keys) {
+    const value = entry[key]
+    if (typeof value === 'string' && value.trim() !== '') return value.trim()
+  }
+  return null
+}
+
+/**
+ * 查询 zai 包月套餐真实额度：GET {origin}/api/monitor/usage/quota/limit（Bearer 同一 zaiApiKey）。
+ * 防御式解析：识别 TOKENS_LIMIT/CREDIT_LIMIT 窗口，未知 type 跳过；一个窗口都解析不出时
+ * 返回 error（UI 显示「套餐用量不可用」，绝不显示 0%）。
+ */
+export async function fetchZaiQuota(config: GatewayConfig): Promise<ZaiQuota | { error: string }> {
+  if (!config.zaiApiKey) return { error: '未配置 Zai API Key' }
+  let origin: string
+  try {
+    origin = new URL(config.zaiBaseUrl).origin
+  } catch {
+    return { error: 'zaiBaseUrl 配置无效' }
+  }
+  let response: Response
+  try {
+    response = await fetch(`${origin}/api/monitor/usage/quota/limit`, {
+      headers: { authorization: `Bearer ${config.zaiApiKey}`, accept: 'application/json' },
+      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+    })
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) }
+  }
+  if (!response.ok) {
+    const text = await response.text().catch(() => '')
+    return { error: `HTTP ${response.status}: ${text.slice(0, 160)}` }
+  }
+  const payload = (await response.json().catch(() => undefined)) as
+    | { data?: { planName?: unknown; plan?: unknown; plan_type?: unknown; packageName?: unknown; level?: unknown; limits?: unknown } }
+    | undefined
+  const data = payload?.data
+  if (!data || typeof data !== 'object') return { error: '响应缺少 data 字段' }
+  const rawLimits = Array.isArray(data.limits) ? data.limits : []
+  const limits: ZaiQuotaWindow[] = []
+  for (const raw of rawLimits) {
+    if (!raw || typeof raw !== 'object') continue
+    const entry = raw as Record<string, unknown>
+    const type = typeof entry.type === 'string' && entry.type.trim() !== '' ? entry.type.trim() : ''
+    if (type === '') continue
+    // 只认 token/credit 两类窗口（套餐语义明确），其余（如 TIME_LIMIT 的 MCP 窗口）跳过
+    const t = type.toUpperCase()
+    if (!t.includes('TOKEN') && !t.includes('CREDIT')) continue
+    const used = zaiLimitNumber(entry, ['used', 'current', 'currentValue', 'usage', 'usedTokens', 'consumed'])
+    let limit = zaiLimitNumber(entry, ['limit', 'total', 'max', 'limitTokens', 'quota'])
+    let remaining = zaiLimitNumber(entry, ['remaining', 'left', 'remain'])
+    if (remaining === null && used !== null && limit !== null) remaining = Math.max(0, limit - used)
+    // 上游实测（lite 套餐）只回传 used/remaining/percent 不回传 limit——由 used+remaining 推得
+    if (limit === null && used !== null && remaining !== null) limit = used + remaining
+    let percent = zaiLimitNumber(entry, ['percent', 'percentage', 'usagePercent', 'ratio'])
+    if (percent !== null && percent <= 1 && limit !== null && limit > 0) percent = percent * 100 // ratio(0-1) → 百分比
+    if (percent === null && used !== null && limit !== null && limit > 0) percent = Math.min(100, Math.round((used / limit) * 100))
+    const resetMs = zaiLimitNumber(entry, ['nextResetTime', 'next_reset_time', 'resetAt', 'reset_at', 'nextReset'])
+    // 窗口名：上游自带 > type 映射 > CREDIT 窗口按重置距离区分（实测 lite 套餐两个 CREDIT 窗口 ≈ 5 小时/每周）
+    const upstreamLabel = zaiLimitText(entry, ['name', 'window', 'title', 'label', 'desc', 'description'])
+    let label = upstreamLabel ?? zaiWindowLabel(type)
+    if (upstreamLabel === null && t.includes('CREDIT') && label === zaiWindowLabel(type)) {
+      const resetIn = resetMs !== null ? resetMs - Date.now() : Number.POSITIVE_INFINITY
+      if (resetMs !== null && resetIn > 0 && resetIn <= 24 * 3_600_000) label = '5 小时窗口'
+      else if (resetMs !== null && resetIn <= 8 * 24 * 3_600_000) label = '每周窗口'
+    }
+    limits.push({
+      type, label,
+      used, limit, remaining,
+      percent: percent === null ? null : Math.max(0, Math.min(100, Math.round(percent))),
+      nextResetAt: resetMs !== null && resetMs > 0 ? resetMs : null,
+    })
+  }
+  if (limits.length === 0) return { error: '响应中未识别出任何套餐窗口（格式可能已变更）' }
+  const planCandidates = [data.planName, data.plan, data.plan_type, data.packageName, data.level]
+  const plan = planCandidates.find((value) => typeof value === 'string' && value.trim() !== '') as string | undefined
+  return { ...(plan !== undefined ? { plan } : {}), limits, fetchedAt: Date.now() }
+}
+
 // 台账学习落盘防抖：每次成功调用都触发，30s 合并写一次 gateway.json
 let pendingCatalog: ModelInfo[] | null = null
 let catalogSaveTimer: NodeJS.Timeout | undefined
@@ -622,6 +751,8 @@ export function recentUsage(): UsageEntry[] {
 
 export interface UsageModelSummary {
   model: string
+  /** 上游归属：wb=WorkBuddy 积分，zai=智谱包月（无积分语义，消耗看 tokens） */
+  provider: 'wb' | 'zai'
   requests: number
   promptTokens: number
   completionTokens: number
@@ -632,13 +763,23 @@ export interface UsageModelSummary {
   todayCredit: number
 }
 
+/** zai 包月小计：套餐计费无积分口径，只记次数与 tokens。 */
+export interface UsageZaiSummary {
+  requests: number
+  promptTokens: number
+  completionTokens: number
+}
+
 export interface UsageSummary {
   requests: number
   ok: number
   errors: number
   promptTokens: number
   completionTokens: number
+  /** wb 积分合计；任一 wb 条目 credit 未知 → null（zai 条目不影响此口径） */
   credit: number | null
+  /** zai 包月小计（0 请求时也返回，字段恒在） */
+  zai: UsageZaiSummary
   byModel: UsageModelSummary[]
 }
 
@@ -652,6 +793,7 @@ function startOfDay(now: number): number {
 /**
  * 把台账折算成累计 + 今日汇总。纯函数（入参显式）以便单测覆盖跨日边界。
  * credit 为 null 的失败请求不计入积分合计，但计入请求数。
+ * 口径：wb 记积分（含未知只看 wb 失败），zai 包月只记次数与 tokens。
  */
 export function summarizeUsage(entries: UsageEntry[], now: number): UsageSummary {
   const todayStart = startOfDay(now)
@@ -659,19 +801,28 @@ export function summarizeUsage(entries: UsageEntry[], now: number): UsageSummary
   const total: UsageSummary = {
     requests: entries.length, ok: 0, errors: 0,
     promptTokens: 0, completionTokens: 0, credit: 0,
+    zai: { requests: 0, promptTokens: 0, completionTokens: 0 },
     byModel: [],
   }
   let creditKnown = true
   for (const entry of entries) {
     const credit = typeof entry.credit === 'number' ? entry.credit : null
+    const provider = providerFor(entry.model)
+    if (provider === 'zai') {
+      total.zai.requests += 1
+      total.zai.promptTokens += entry.promptTokens
+      total.zai.completionTokens += entry.completionTokens
+    }
     if (entry.ok) total.ok += 1
     else total.errors += 1
     total.promptTokens += entry.promptTokens
     total.completionTokens += entry.completionTokens
-    if (credit === null) creditKnown = false
-    else total.credit = (total.credit ?? 0) + credit
+    if (provider !== 'zai') {
+      if (credit === null) creditKnown = false
+      else total.credit = (total.credit ?? 0) + credit
+    }
     const row: UsageModelSummary = byModel.get(entry.model) ?? {
-      model: entry.model, requests: 0, promptTokens: 0, completionTokens: 0, credit: 0, todayRequests: 0, todayCredit: 0,
+      model: entry.model, provider, requests: 0, promptTokens: 0, completionTokens: 0, credit: 0, todayRequests: 0, todayCredit: 0,
     }
     row.requests += 1
     row.promptTokens += entry.promptTokens
@@ -683,7 +834,12 @@ export function summarizeUsage(entries: UsageEntry[], now: number): UsageSummary
     }
     byModel.set(entry.model, row)
   }
-  total.byModel = [...byModel.values()].sort((a, b) => (b.credit ?? 0) - (a.credit ?? 0) || b.requests - a.requests)
+  // wb 行在前（积分降序→次数降序），zai 包月行在后（次数降序）——积分语义不同不混排
+  total.byModel = [...byModel.values()].sort((a, b) => {
+    if (a.provider !== b.provider) return a.provider === 'wb' ? -1 : 1
+    if (a.provider === 'wb') return (b.credit ?? 0) - (a.credit ?? 0) || b.requests - a.requests
+    return b.requests - a.requests
+  })
   if (!creditKnown) total.credit = null
   return total
 }
