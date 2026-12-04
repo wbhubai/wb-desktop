@@ -786,6 +786,19 @@ function gwNavTo(btn) {
   card.scrollIntoView({ behavior: 'smooth', block: 'start' });
   flashCard(card);
 }
+// 粘性偏移量按实际布局动态测量：让页签栏吸在标题头真实底边、导航栏吸在
+// 自己的自然位置——吸住前后零位移，消除滚动开始时的抖动
+function syncStickyOffsets() {
+  const header = document.querySelector('header');
+  const tabs = document.querySelector('nav.tabs');
+  const mainPad = parseFloat(getComputedStyle(document.querySelector('main')).paddingTop) || 0;
+  const rail = document.querySelector('.gw-rail');
+  tabs.style.top = header.offsetHeight + 'px';
+  if (rail) rail.style.top = (header.offsetHeight + tabs.offsetHeight + mainPad) + 'px';
+  const cardMargin = header.offsetHeight + tabs.offsetHeight + 8;
+  document.querySelectorAll('#card-upstream, #card-proxy, #card-usage').forEach(function (c) { c.style.scrollMarginTop = cardMargin + 'px'; });
+}
+window.addEventListener('resize', syncStickyOffsets);
 function flashCard(card) {
   card.classList.remove('nav-flash');
   void card.offsetWidth; // 强制回流，连续点击也能重启动画
@@ -1025,6 +1038,7 @@ async function initDisclaimer() {
 }
 renderOpOutputs();
 switchTab(currentTab());
+syncStickyOffsets();
 switchAupTab(modelUiState().aupTab, false);
 initDisclaimer();
 loadWb();
