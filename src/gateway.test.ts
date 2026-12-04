@@ -398,9 +398,9 @@ describe('fetchZaiQuota（套餐额度查询）', () => {
   })
 
   it('解析 TOKENS/CREDIT 窗口、跳过未知 type、ratio 与绝对值两种百分比都能归一', async () => {
-    let requestedUrl = ''
+    const requestedUrls: string[] = []
     withFetch((input) => {
-      requestedUrl = String(input)
+      requestedUrls.push(String(input))
       return new Response(JSON.stringify({
         data: {
           planName: 'GLM Coding Plan',
@@ -419,7 +419,8 @@ describe('fetchZaiQuota（套餐额度查询）', () => {
       const result = await fetchZaiQuota(config)
       expect('error' in result).toBe(false)
       if (!('error' in result)) {
-      expect(requestedUrl).toBe('https://zai.test/api/monitor/usage/quota/limit')
+        expect(requestedUrls[0]).toBe('https://zai.test/api/monitor/usage/quota/limit')
+        expect(requestedUrls.filter((u) => u.includes('model-usage')).length).toBeGreaterThan(0)
       expect(result.plan).toBe('GLM Coding Plan')
       expect(result.limits).toHaveLength(4)
       const tokens = result.limits[0]!
@@ -628,6 +629,45 @@ describe('usage summary', () => {
     ], now)
     expect(summary.credit).toBeNull()
     expect(summary.zai.requests).toBe(0)
+  })
+
+  it('zai 行积分/今日积分为按同款 wb 费率的折算估算', () => {
+    function w(ts: number, model: string, pt: number, ct: number, credit: number): UsageEntry {
+      return { ts, account: 'a@example.com', model, promptTokens: pt, completionTokens: ct, credit, ok: true }
+    }
+    function z(ts: number, model: string, pt: number, ct: number): UsageEntry {
+      return { ts, account: 'zai', model, promptTokens: pt, completionTokens: ct, credit: null, ok: true }
+    }
+    const summary = summarizeUsage([
+      // glm-5.3-flash 费率 = 2.4 / (100+20) = 0.02
+      w(at(10, 29, 23, 0), 'glm-5.3-flash', 100, 20, 2.4),
+      // hy3 费率 = 1.0 / 100 = 0.01；全局加权 = 3.4 / 220 ≈ 0.01545
+      w(at(10, 30, 8, 0), 'hy3', 100, 0, 1.0),
+      z(at(10, 30, 9, 0), 'zai/glm-5.3-flash', 30000, 500),
+      z(at(10, 29, 20, 0), 'zai/glm-5.3-flash', 10000, 100),
+      z(at(10, 30, 9, 5), 'zai/glm-4.7', 200, 0), // 同款无 wb 数据 → 全局费率兜底
+    ], now)
+    const flash = summary.byModel.find((row) => row.model === 'zai/glm-5.3-flash')!
+    expect(flash.estRate).toBeCloseTo(0.02, 6)
+    expect(flash.estCredit).toBeCloseTo(40600 * 0.02, 4) // 累计 40600 tokens
+    expect(flash.estTodayCredit).toBeCloseTo(30500 * 0.02, 4) // 今日 30500 tokens
+    expect(flash.credit).toBe(0) // 真实扣费口径不变：包月无积分
+    expect(flash.todayTokens).toBe(30500)
+    const other = summary.byModel.find((row) => row.model === 'zai/glm-4.7')!
+    expect(other.estRate).toBeCloseTo(3.4 / 220, 6) // 全局加权兜底
+    expect(other.estTodayCredit).toBeCloseTo(200 * (3.4 / 220), 4)
+    expect(summary.zai.estTodayCredit).toBeCloseTo(610 + 200 * (3.4 / 220), 3)
+  })
+
+  it('台账无 wb 计费数据时 zai 行不给估算（UI 维持包月）', () => {
+    const summary = summarizeUsage([
+      { ts: at(10, 30, 9), account: 'zai', model: 'zai/glm-5.3-flash', promptTokens: 100, completionTokens: 10, credit: null, ok: true },
+    ], now)
+    const row = summary.byModel[0]!
+    expect(row.estRate).toBeUndefined()
+    expect(row.estCredit).toBeUndefined()
+    expect(row.estTodayCredit).toBeUndefined()
+    expect(summary.zai.estTodayCredit).toBeUndefined()
   })
 })
 

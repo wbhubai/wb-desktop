@@ -531,6 +531,8 @@ export interface ZaiQuota {
   /** 套餐名（如 GLM Coding Plan），上游给不出则缺省 */
   plan?: string
   limits: ZaiQuotaWindow[]
+  /** 模型维度用量（/api/monitor/usage/model-usage 原始结构，防御式透传供 UI/诊断） */
+  modelUsage?: unknown
   /** 查询时刻 */
   fetchedAt: number
 }
@@ -609,13 +611,13 @@ export async function fetchZaiQuota(config: GatewayConfig): Promise<ZaiQuota | {
     let limit = zaiLimitNumber(entry, ['limit', 'total', 'max', 'limitTokens', 'quota'])
     let remaining = zaiLimitNumber(entry, ['remaining', 'left', 'remain'])
     if (remaining === null && used !== null && limit !== null) remaining = Math.max(0, limit - used)
-    // 上游实测（lite 套餐）只回传 used/remaining/percent 不回传 limit——由 used+remaining 推得
+    // 上游部分套餐（如 lite）只回传 used/remaining/percent 不回传 limit——由 used+remaining 推得
     if (limit === null && used !== null && remaining !== null) limit = used + remaining
     let percent = zaiLimitNumber(entry, ['percent', 'percentage', 'usagePercent', 'ratio'])
     if (percent !== null && percent <= 1 && limit !== null && limit > 0) percent = percent * 100 // ratio(0-1) → 百分比
     if (percent === null && used !== null && limit !== null && limit > 0) percent = Math.min(100, Math.round((used / limit) * 100))
     const resetMs = zaiLimitNumber(entry, ['nextResetTime', 'next_reset_time', 'resetAt', 'reset_at', 'nextReset'])
-    // 窗口名：上游自带 > type 映射 > CREDIT 窗口按重置距离区分（实测 lite 套餐两个 CREDIT 窗口 ≈ 5 小时/每周）
+    // 窗口名：上游自带 > type 映射 > CREDIT 窗口按重置距离区分（部分套餐两个 CREDIT 窗口 ≈ 5 小时/每周）
     const upstreamLabel = zaiLimitText(entry, ['name', 'window', 'title', 'label', 'desc', 'description'])
     let label = upstreamLabel ?? zaiWindowLabel(type)
     if (upstreamLabel === null && t.includes('CREDIT') && label === zaiWindowLabel(type)) {
@@ -633,7 +635,21 @@ export async function fetchZaiQuota(config: GatewayConfig): Promise<ZaiQuota | {
   if (limits.length === 0) return { error: '响应中未识别出任何套餐窗口（格式可能已变更）' }
   const planCandidates = [data.planName, data.plan, data.plan_type, data.packageName, data.level]
   const plan = planCandidates.find((value) => typeof value === 'string' && value.trim() !== '') as string | undefined
-  return { ...(plan !== undefined ? { plan } : {}), limits, fetchedAt: Date.now() }
+  // 模型维度用量（按日/按模型的官方点数统计，结构未公开——多参数变体防御式探测透传）
+  let modelUsage: unknown
+  try {
+    const variants = ['', '?type=2', '?type=3']
+    const results: unknown[] = []
+    for (const variant of variants) {
+      const muResponse = await fetch(`${origin}/api/monitor/usage/model-usage${variant}`, {
+        headers: { authorization: `Bearer ${config.zaiApiKey}`, accept: 'application/json' },
+        signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+      })
+      if (muResponse.ok) results.push({ variant: variant || '(无参)', body: await muResponse.json().catch(() => undefined) })
+    }
+    modelUsage = results
+  } catch { /* 额度主数据不受影响 */ }
+  return { ...(plan !== undefined ? { plan } : {}), limits, modelUsage, fetchedAt: Date.now() }
 }
 
 // 台账学习落盘防抖：每次成功调用都触发，30s 合并写一次 gateway.json
@@ -761,6 +777,14 @@ export interface UsageModelSummary {
   todayRequests: number
   /** 今日已扣积分；credit 未知的失败请求不计入 */
   todayCredit: number
+  /** 今日 tokens（入+出） */
+  todayTokens: number
+  /** zai 估算：折算费率 = 同款 wb 模型累计积分/tokens（全局加权兜底）；无可用费率时缺省 */
+  estRate?: number
+  /** zai 估算：累计 tokens × 费率 的「相当于 wb 积分」值（≈ 前缀展示） */
+  estCredit?: number
+  /** zai 估算：今日 tokens × 费率 */
+  estTodayCredit?: number
 }
 
 /** zai 包月小计：套餐计费无积分口径，只记次数与 tokens。 */
@@ -768,6 +792,8 @@ export interface UsageZaiSummary {
   requests: number
   promptTokens: number
   completionTokens: number
+  /** 今日 tokens 按同款 wb 费率折算的估算合计（无可用费率时缺省） */
+  estTodayCredit?: number
 }
 
 export interface UsageSummary {
@@ -798,6 +824,10 @@ function startOfDay(now: number): number {
 export function summarizeUsage(entries: UsageEntry[], now: number): UsageSummary {
   const todayStart = startOfDay(now)
   const byModel = new Map<string, UsageModelSummary>()
+  // wb 折算费率：credit 已知条目的累计 credit/tokens（失败条目 tokens 不进分母，避免低估费率）
+  const knownByModel = new Map<string, { tokens: number; credit: number }>()
+  let knownTokensAll = 0
+  let knownCreditAll = 0
   const total: UsageSummary = {
     requests: entries.length, ok: 0, errors: 0,
     promptTokens: 0, completionTokens: 0, credit: 0,
@@ -822,7 +852,7 @@ export function summarizeUsage(entries: UsageEntry[], now: number): UsageSummary
       else total.credit = (total.credit ?? 0) + credit
     }
     const row: UsageModelSummary = byModel.get(entry.model) ?? {
-      model: entry.model, provider, requests: 0, promptTokens: 0, completionTokens: 0, credit: 0, todayRequests: 0, todayCredit: 0,
+      model: entry.model, provider, requests: 0, promptTokens: 0, completionTokens: 0, credit: 0, todayRequests: 0, todayCredit: 0, todayTokens: 0,
     }
     row.requests += 1
     row.promptTokens += entry.promptTokens
@@ -830,10 +860,38 @@ export function summarizeUsage(entries: UsageEntry[], now: number): UsageSummary
     if (credit !== null) row.credit = (row.credit ?? 0) + credit
     if (entry.ts >= todayStart) {
       row.todayRequests += 1
+      row.todayTokens += entry.promptTokens + entry.completionTokens
       if (credit !== null) row.todayCredit += credit
+    }
+    if (provider === 'wb' && credit !== null) {
+      const agg = knownByModel.get(entry.model) ?? { tokens: 0, credit: 0 }
+      agg.tokens += entry.promptTokens + entry.completionTokens
+      agg.credit += credit
+      knownByModel.set(entry.model, agg)
+      knownTokensAll += entry.promptTokens + entry.completionTokens
+      knownCreditAll += credit
     }
     byModel.set(entry.model, row)
   }
+  // zai 折算估算：包月无实际扣费，用同款 wb 模型的累计 单位token积分 折算「相当于多少积分」；
+  // 同款无台账数据退回全局加权费率，台账无任何 wb 计费数据则不给估算（UI 维持「包月」）
+  const globalRate = knownTokensAll > 0 ? knownCreditAll / knownTokensAll : null
+  let zaiEstToday = 0
+  let zaiEstKnown = false
+  for (const row of byModel.values()) {
+    if (row.provider !== 'zai') continue
+    const upstreamId = row.model.slice(ZAI_MODEL_PREFIX.length)
+    const same = knownByModel.get(upstreamId)
+    const modelRate = same && same.tokens > 0 ? same.credit / same.tokens : undefined
+    const rate = modelRate !== undefined ? modelRate : globalRate
+    if (rate === null || !Number.isFinite(rate) || rate <= 0) continue
+    row.estRate = rate
+    row.estCredit = (row.promptTokens + row.completionTokens) * rate
+    row.estTodayCredit = row.todayTokens * rate
+    zaiEstToday += row.estTodayCredit
+    zaiEstKnown = true
+  }
+  if (zaiEstKnown) total.zai.estTodayCredit = zaiEstToday
   // wb 行在前（积分降序→次数降序），zai 包月行在后（次数降序）——积分语义不同不混排
   total.byModel = [...byModel.values()].sort((a, b) => {
     if (a.provider !== b.provider) return a.provider === 'wb' ? -1 : 1
@@ -1536,7 +1594,8 @@ async function handleChatCompletions(req: IncomingMessage, res: ServerResponse, 
             prompt_tokens: usage.prompt_tokens ?? 0,
             completion_tokens: usage.completion_tokens ?? 0,
             total_tokens: (usage.prompt_tokens ?? 0) + (usage.completion_tokens ?? 0),
-            credit: usage.credit ?? 0,
+            // zai 上游不回传 credit——只在真有值时透传，绝不伪造 0 误导客户端
+            ...(usage.credit !== undefined ? { credit: usage.credit } : {}),
           }
         : { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
     }))

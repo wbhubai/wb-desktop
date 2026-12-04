@@ -223,6 +223,7 @@
         <button class="act" id="gwUsageRefreshBtn" data-act="gw-usage-refresh">刷新统计</button>
         <span class="muted" id="gwUsageState"></span>
       </div>
+      <div id="gwZaiWindow" class="muted" style="margin-top:6px"></div>
       <div id="gwUsage" style="margin-top:8px"></div>
     </div>
       </div>
@@ -529,21 +530,33 @@ async function loadGateway() {
   if (s && s.requests > 0) {
     // 按 provider 分小计：wb 记积分，zai 包月只记次数与 tokens（服务端已算好 s.zai）
     const zaiS = s.zai || { requests: 0, promptTokens: 0, completionTokens: 0 };
+    const zaiEstToday = (zaiS.estTodayCredit !== undefined && zaiS.estTodayCredit !== null) ? ' · 今日 ≈' + fmtCredit(zaiS.estTodayCredit) : '';
     html += '<div class="row" style="margin-bottom:8px">' +
       '<span class="tag ' + (s.errors > 0 ? 'warn' : 'ok') + '">累计 ' + s.requests + ' 次请求</span>' +
       '<span class="tag ok">成功 ' + s.ok + '</span>' +
       (s.errors > 0 ? '<span class="tag err">失败 ' + s.errors + '</span>' : '') +
       '<span class="tag ' + (s.credit === null ? 'warn' : 'ok') + '">wb 积分扣费 ' + (s.credit === null ? '含未知（wb 失败请求）' : fmtCredit(s.credit)) + '</span>' +
-      (zaiS.requests > 0 ? '<span class="tag">zai ' + zaiS.requests + ' 次 · ' + (zaiS.promptTokens + zaiS.completionTokens) + ' tokens（包月）</span>' : '') +
+      (zaiS.requests > 0 ? '<span class="tag">zai ' + zaiS.requests + ' 次 · ' + (zaiS.promptTokens + zaiS.completionTokens) + ' tokens（包月）' + zaiEstToday + '</span>' : '') +
       '<span class="tag">输入 ' + s.promptTokens + ' / 输出 ' + s.completionTokens + ' tokens</span></div>';
+    const estCell = function (v) {
+      return (v !== undefined && v !== null)
+        ? '<span class="muted" title="按同款 wb 模型费率折算的估算值；包月套餐无实际积分扣费">≈' + fmtCredit(v) + '</span>'
+        : '<span class="tag">包月</span>';
+    };
+    let hasZaiEst = false;
     html += '<table><tr><th>模型</th><th>上游</th><th>请求</th><th>tokens(入+出)</th><th>积分</th><th>今日积分</th></tr>' +
       s.byModel.map(function (m) {
         const isZai = m.provider === 'zai' || String(m.model).indexOf('zai/') === 0;
         const badge = isZai ? '<span class="tag ok">zai</span>' : '<span class="tag">wb</span>';
-        const creditCell = isZai ? '<span class="tag">包月</span>' : fmtCredit(m.credit);
-        const todayCell = isZai ? '<span class="tag">包月</span>' : fmtCredit(m.todayCredit);
+        let creditCell = fmtCredit(m.credit);
+        let todayCell = fmtCredit(m.todayCredit);
+        if (isZai) {
+          creditCell = estCell(m.estCredit);
+          todayCell = estCell(m.estTodayCredit);
+          if (m.estTodayCredit !== undefined && m.estTodayCredit !== null) hasZaiEst = true;
+        }
         return '<tr><td>' + esc(m.model) + '</td><td>' + badge + '</td><td>' + m.requests + '</td><td>' + m.promptTokens + ' + ' + m.completionTokens + '</td><td>' + creditCell + '</td><td>' + todayCell + '</td></tr>';
-      }).join('') + '</table>';
+      }).join('') + '</table>' + (hasZaiEst ? '<div class="muted" style="margin-top:4px">zai 行 ≈ 值为按同款 wb 模型费率折算的估算（包月套餐无实际积分扣费）</div>' : '');
   }
   html += '<div class="muted" style="margin-top:10px">最近 ' + Math.min(usage.length, 30) + ' / ' + usage.length + ' 条调用明细</div>';
   const categoryLabel = { rate_limit_error: '限流', authentication_error: '鉴权', not_found_error: '不存在', invalid_request_error: '请求', overloaded_error: '过载', api_error: '服务端', client_aborted: '已取消' };
@@ -551,6 +564,17 @@ async function loadGateway() {
     (usage.length ? usage.slice(0, 30).map(u => { const isZai = u.account === 'zai' || String(u.model).indexOf('zai/') === 0; return '<tr><td>' + new Date(u.ts).toLocaleTimeString() + '</td><td>' + esc(u.account) + '</td><td>' + esc(u.model) + '</td><td>' + (u.promptTokens || 0) + ' + ' + (u.completionTokens || 0) + '</td><td>' + (isZai ? '<span class="tag">包月</span>' : (u.credit === null || u.credit === undefined ? '—' : u.credit)) + '</td><td>' + (u.ok ? '<span class="tag ok">成功</span>' : '<span class="tag err" title="' + esc(u.error || '') + '">失败</span>') + '</td><td>' + (u.category ? '<span class="tag ' + (u.category === 'rate_limit_error' || u.category === 'client_aborted' ? 'warn' : 'err') + '">' + esc(categoryLabel[u.category] || u.category) + '</span>' : '') + '</td></tr>'; }).join('') : '<tr><td colspan="7" class="muted">暂无调用记录</td></tr>') + '</table>';
   document.getElementById('gwUsage').innerHTML = html;
   } catch {}
+  // zai 套餐点数窗口快照（全渠道权威口径；30s 服务端缓存，静默失败不影响统计）
+  api('/gateway/zai/quota').then(function (r) {
+    const el = document.getElementById('gwZaiWindow');
+    if (!el) return;
+    if (r.error || !(r.limits || []).length) { el.innerHTML = ''; return; }
+    const parts = r.limits.map(function (w) {
+      const pct = (w.percent === null || w.percent === undefined) ? '' : ' · ' + w.percent + '%';
+      return w.label + ' ' + (w.used === null || w.used === undefined ? '—' : w.used) + '/' + (w.limit === null || w.limit === undefined ? '—' : w.limit) + pct;
+    });
+    el.innerHTML = 'zai 套餐点数窗口（全渠道）' + (r.plan ? ' · ' + esc(r.plan) : '') + '：' + esc(parts.join(' ｜ ')) + ' —— 明细见 A 区「查额度」（' + new Date(r.fetchedAt).toLocaleTimeString() + '）';
+  }).catch(function () {});
 }
 async function gwSaveAccount() {
   const btn = document.getElementById('gwSaveAccountBtn');
