@@ -63,6 +63,7 @@ set ANTHROPIC_API_KEY=<你的虚拟 Key>
 - OpenAI 格式 `POST /v1/chat/completions`（流式透传，支持 tools）
 - Anthropic 格式 `POST /v1/messages`（协议转换，支持流式 / tools / thinking blocks）
 - 模型清单 `GET /v1/models`：官方目录零成本拉取，可手动增删、探测刷新，**按倍率一键排序**（点「能力」表头正序 / 倒序）
+- 可选第二上游 **Zai Coding**（智谱 GLM 包月）：配置 API Key 后，`zai/` 前缀模型（如 `zai/glm-5.3-flash`）由智谱套餐计费，不计 WorkBuddy 积分；套餐点数窗口（5 小时 / 每周）可在「查额度」实时查看
 - 思考模式开关；上游 11128 通道拦截自动重发（推理前重试，不重复扣费）
 - 虚拟 Key 鉴权，可随时重置；用量台账按模型 / 账号汇总，跨重启保留
 - 可选内网监听（默认 9527）：仅开放 `/v1/*` 数据面，供局域网内其他设备接入
