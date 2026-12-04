@@ -784,6 +784,7 @@ function gwNavTo(btn) {
   // 目标卡已完整在视口内：不滚动（避免无意义跳动），只闪一圈描边提示位置
   if (rect.top >= 0 && rect.bottom <= window.innerHeight - 8) { flashCard(card); return; }
   card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  __gwSpyHoldUntil = Date.now() + 900; // 平滑滚动期间 spy 不抢占，落定后由最终事件校正
   flashCard(card);
 }
 // 粘性偏移量按实际布局动态测量：让页签栏吸在标题头真实底边、导航栏吸在
@@ -796,6 +797,7 @@ function syncStickyOffsets() {
   tabs.style.top = header.offsetHeight + 'px';
   if (rail) rail.style.top = (header.offsetHeight + tabs.offsetHeight + mainPad) + 'px';
   const cardMargin = header.offsetHeight + tabs.offsetHeight + 8;
+  __gwSpyReach = cardMargin + 40; // 判定线 = 落点 + 40px：定位完成后 spy 能算出同一答案
   document.querySelectorAll('#card-upstream, #card-proxy, #card-usage').forEach(function (c) { c.style.scrollMarginTop = cardMargin + 'px'; });
 }
 window.addEventListener('resize', syncStickyOffsets);
@@ -809,14 +811,17 @@ function setGwRailActive(target) {
   document.querySelectorAll('#gwRail button').forEach(function (b) { b.classList.toggle('active', b.dataset.target === target); });
 }
 let __gwSpyTick = false;
+let __gwSpyReach = 150;      // 判定线：与定位落点同源（syncStickyOffsets 动态校正）
+let __gwSpyHoldUntil = 0;    // 程序化平滑滚动期间不抢占高亮（落点判定线高于落点会误改）
 function gwSpyUpdate() {
   __gwSpyTick = false;
   if (document.getElementById('tab-gateway').offsetParent === null) return; // 页签不可见不计算
+  if (Date.now() < __gwSpyHoldUntil) return;
   const ids = ['card-upstream', 'card-proxy', 'card-usage'];
   let activeId = ids[0];
   for (let i = 0; i < ids.length; i++) {
     const c = document.getElementById(ids[i]);
-    if (c && c.getBoundingClientRect().top <= 70) activeId = ids[i]; // 判定线过粘性页签
+    if (c && c.getBoundingClientRect().top <= __gwSpyReach) activeId = ids[i];
   }
   if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4) activeId = ids[ids.length - 1];
   setGwRailActive(activeId);
