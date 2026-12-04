@@ -179,7 +179,6 @@
           <button class="subtab" data-act="model-tab" data-key="zai" id="modelTabZai">Zai Coding · 包月</button>
         </div>
         <input id="gwModelSearch" style="flex:1; min-width:180px" placeholder="搜索模型 ID / 名称（跨上游）…" oninput="gwModelSearchInput()">
-        <button class="ghost" id="gwModelCollapse" data-act="gw-models-collapse" style="display:none">收起</button>
       </div>
       <div class="muted" style="margin-top:4px"><span id="gwModelStats"></span> · 总清单 = 客户端 GET /v1/models；增删改在 A 区对应上游操作</div>
       <div id="gwModelCatalog" style="margin-top:6px"></div>
@@ -700,11 +699,9 @@ function renderModelCatalog(catalog) {
   };
   setTab('modelTabWb', 'WorkBuddy · 积分计费', wb.length, wbHit);
   setTab('modelTabZai', 'Zai Coding · 包月', zai.length, zaiHit);
-  const collapseBtn = document.getElementById('gwModelCollapse');
   const sortMark = window.__modelSort === 'asc' ? ' ▲' : window.__modelSort === 'desc' ? ' ▼' : '';
   if (q !== '') {
     // 跨上游搜索：合并命中（wb 在前 zai 在后），带上游徽标列
-    collapseBtn.style.display = 'none';
     const items = sortModelItems(wb.filter(match)).concat(sortModelItems(zai.filter(match)));
     el.innerHTML = items.length
       ? '<table><tr><th>ID</th><th>上游</th><th>名称</th><th data-act="gw-model-sort" style="cursor:pointer" title="点击按倍率正序 / 倒序排序（再点一次恢复默认顺序）">能力' + sortMark + '</th><th>上下文/输出</th><th>标签</th><th>来源类型</th><th>最近调用成功</th><th></th></tr>' +
@@ -717,14 +714,16 @@ function renderModelCatalog(catalog) {
   const expanded = !!st.expanded[key];
   const visible = expanded ? items : items.slice(0, 5);
   const hidden = items.length - visible.length;
-  collapseBtn.style.display = expanded && hidden === 0 ? '' : 'none';
   if (!items.length) {
     el.innerHTML = '<div class="muted">暂无模型——在 A 区对应上游配置并拉取</div>';
     return;
   }
+  // 展开/收起是同一个按钮、同一个位置（表格下方），只换文案——用户点完展开，收起就在原位
+  const toggleBtn = items.length > 5
+    ? '<div class="row" style="margin-top:4px"><button class="ghost" data-act="gw-models-toggle" data-key="' + key + '">' + (expanded ? '收起' : '展开其余 ' + hidden + ' 个') + '</button></div>'
+    : '';
   el.innerHTML = '<table><tr><th>ID</th><th>名称</th><th data-act="gw-model-sort" style="cursor:pointer" title="点击按倍率正序 / 倒序排序（再点一次恢复默认顺序）">能力' + sortMark + '</th><th>上下文/输出</th><th>标签</th><th>来源类型</th><th>最近调用成功</th><th></th></tr>' +
-    visible.map(function (m) { return modelCatalogRow(m, false); }).join('') + '</table>' +
-    (hidden > 0 ? '<div class="row" style="margin-top:4px"><button class="ghost" data-act="gw-models-toggle" data-key="' + key + '">展开其余 ' + hidden + ' 个</button></div>' : '');
+    visible.map(function (m) { return modelCatalogRow(m, false); }).join('') + '</table>' + toggleBtn;
 }
 function modelCatalogRow(m, withProvider) {
   const sourceLabel = { remote: '官方', builtin: '内置', manual: '手动', learned: '调用学习' };
@@ -747,20 +746,12 @@ function modelCatalogRow(m, withProvider) {
     '<td>' + (m.source === 'manual' ? '<button class="ghost" data-act="gw-model-del" data-id="' + esc(m.id) + '">移除</button>' : '') + '</td>' +
     '</tr>';
 }
-/** 模型页签展开（底部「展开其余」）/ 收起（工具栏「收起」），两动作分离避免共用翻转出歧义 */
-function gwModelsExpand(btn) {
+/** 表格下方唯一的展开/收起按钮：原地翻转当前模型页签的展开态 */
+function gwModelsToggle(btn) {
   const key = btn.dataset.key || modelUiState().modelTab;
   if (key !== 'wb' && key !== 'zai') return;
   const st = modelUiState();
-  st.expanded[key] = true;
-  saveModelUiState(st);
-  renderModelCatalog(window.__modelCatalogFull || []);
-}
-function gwModelsCollapse(btn) {
-  const key = btn.dataset.key || modelUiState().modelTab;
-  if (key !== 'wb' && key !== 'zai') return;
-  const st = modelUiState();
-  st.expanded[key] = false;
+  st.expanded[key] = !st.expanded[key];
   saveModelUiState(st);
   renderModelCatalog(window.__modelCatalogFull || []);
 }
@@ -936,8 +927,7 @@ document.addEventListener('click', async (ev) => {
       case 'gw-key-copy': await navigator.clipboard.writeText(document.getElementById('gwKey').value); break;
       case 'gw-key-rotate': await gwRotateKey(); break;
       case 'gw-models-sync': await gwSyncModels(btn); break;
-      case 'gw-models-toggle': gwModelsExpand(btn); break;
-      case 'gw-models-collapse': gwModelsCollapse(btn); break;
+      case 'gw-models-toggle': gwModelsToggle(btn); break;
       case 'aup-tab': switchAupTab(btn.dataset.key); break;
       case 'model-tab': switchModelTab(btn.dataset.key); break;
       case 'gw-model-sort':
