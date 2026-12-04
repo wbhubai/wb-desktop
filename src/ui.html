@@ -56,6 +56,14 @@
   .subtab.active { background:#1d2230; color:var(--fg); border-color:var(--acc); }
   .grp-count { background:#262b36; color:var(--dim); border-radius:10px; padding:1px 8px; font-size:12px; }
   .mono { font-family:Consolas, Menlo, monospace; }
+  /* 网关代理页：左侧区域导航栏（粘性，随滚动高亮） */
+  .gw-layout { display:flex; gap:14px; align-items:flex-start; }
+  .gw-rail { position:sticky; top:56px; display:flex; flex-direction:column; gap:2px; min-width:96px; flex-shrink:0; }
+  .gw-rail button { background:none; border:none; color:var(--dim); text-align:left; padding:7px 10px; border-radius:6px; cursor:pointer; font-size:13px; border-left:2px solid transparent; }
+  .gw-rail button:hover { color:var(--fg); }
+  .gw-rail button.active { color:var(--fg); background:#1d2230; border-left-color:var(--acc); }
+  .gw-main { flex:1; min-width:0; }
+  #card-upstream, #card-proxy, #card-usage { scroll-margin-top: 56px; }
 </style>
 </head>
 <body>
@@ -115,7 +123,14 @@
     </div>
   </section>
   <section class="tab-page" id="tab-gateway">
-    <div class="card"><h3>A · 上游账号</h3>
+    <div class="gw-layout">
+      <nav class="gw-rail" id="gwRail" aria-label="区域导航">
+        <button data-act="gw-nav" data-target="card-upstream" class="active">上游账号</button>
+        <button data-act="gw-nav" data-target="card-proxy">网关代理</button>
+        <button data-act="gw-nav" data-target="card-usage">调用统计</button>
+      </nav>
+      <div class="gw-main">
+    <div class="card" id="card-upstream"><h3>A · 上游账号</h3>
       <div class="subtabs">
         <button class="subtab" data-act="aup-tab" data-key="wb" id="aupTabWb">WorkBuddy · 积分计费</button>
         <button class="subtab" data-act="aup-tab" data-key="zai" id="aupTabZai">Zai Coding · 包月</button>
@@ -165,7 +180,7 @@
       </div>
     </div>
 
-    <div class="card"><h3>B · 网关代理</h3>
+    <div class="card" id="card-proxy"><h3>B · 网关代理</h3>
       <div class="row">
         <span class="muted">虚拟 Key</span>
         <input id="gwKey" style="flex:1" readonly>
@@ -200,12 +215,14 @@
         </div>
       </details>
     </div>
-    <div class="card"><h3>调用统计</h3>
+    <div class="card" id="card-usage"><h3>调用统计</h3>
       <div class="row">
         <button class="act" id="gwUsageRefreshBtn" data-act="gw-usage-refresh">刷新统计</button>
         <span class="muted" id="gwUsageState"></span>
       </div>
       <div id="gwUsage" style="margin-top:8px"></div>
+    </div>
+      </div>
     </div>
   </section>
   <section class="tab-page" id="tab-logs">
@@ -755,6 +772,34 @@ function gwModelsToggle(btn) {
   saveModelUiState(st);
   renderModelCatalog(window.__modelCatalogFull || []);
 }
+// 左侧区域导航：点击平滑定位，滚动时高亮当前所在区域（scroll spy）
+function gwNavTo(btn) {
+  const card = document.getElementById(btn.dataset.target);
+  if (!card) return;
+  card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  setGwRailActive(btn.dataset.target);
+}
+function setGwRailActive(target) {
+  document.querySelectorAll('#gwRail button').forEach(function (b) { b.classList.toggle('active', b.dataset.target === target); });
+}
+let __gwSpyTick = false;
+function gwSpyUpdate() {
+  __gwSpyTick = false;
+  if (document.getElementById('tab-gateway').offsetParent === null) return; // 页签不可见不计算
+  const ids = ['card-upstream', 'card-proxy', 'card-usage'];
+  let activeId = ids[0];
+  for (let i = 0; i < ids.length; i++) {
+    const c = document.getElementById(ids[i]);
+    if (c && c.getBoundingClientRect().top <= 70) activeId = ids[i]; // 判定线过粘性页签
+  }
+  if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4) activeId = ids[ids.length - 1];
+  setGwRailActive(activeId);
+}
+window.addEventListener('scroll', function () {
+  if (__gwSpyTick) return;
+  __gwSpyTick = true;
+  requestAnimationFrame(gwSpyUpdate);
+}, { passive: true });
 // 后端 POST models 是全量替换（缺席即删除），所以每次都基于服务端最新清单拼列表，
 // 绝不能拿页面缓存的 catalog——否则会把后台同步/调用学习新增的模型一起删掉
 async function currentModelIds() {
@@ -928,6 +973,7 @@ document.addEventListener('click', async (ev) => {
       case 'gw-key-rotate': await gwRotateKey(); break;
       case 'gw-models-sync': await gwSyncModels(btn); break;
       case 'gw-models-toggle': gwModelsToggle(btn); break;
+      case 'gw-nav': gwNavTo(btn); break;
       case 'aup-tab': switchAupTab(btn.dataset.key); break;
       case 'model-tab': switchModelTab(btn.dataset.key); break;
       case 'gw-model-sort':
