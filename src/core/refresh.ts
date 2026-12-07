@@ -18,6 +18,20 @@ export interface RefreshResult {
   account: WbAccount
   ok: boolean
   error?: string
+  /** true = 频控/会话冲突类瞬时失败：不计连败、不标重登，由保活流程延迟自动重试 */
+  transient?: boolean
+}
+
+/** 频控类刷新失败的退避延迟：期间不重试（保活流程按此调度一次自动重试）。 */
+export const REFRESH_RETRY_DELAY_MS = 5 * 60_000
+
+/** 服务端频控/会话冲突类拒绝码：瞬时失败，不应计入「连续失败」走向重登计数。 */
+const TRANSIENT_REFRESH_CODES = new Set([12153])
+
+/** 频控类失败判定：已知拒绝码，或错误文案带频繁/限流语义。 */
+export function isTransientRefreshFailure(code: number | null, message: string): boolean {
+  if (code !== null && TRANSIENT_REFRESH_CODES.has(code)) return true
+  return /频繁|稍后再试|稍后重试|频率|rate[ _-]?limit/i.test(message)
 }
 
 /** Pure and testable: auth headers + X-Refresh-Token + X-Auth-Refresh-Source. */
@@ -97,6 +111,18 @@ export async function refreshAccountToken(
   const code = codeOf(response)
   if (code !== 0 && code !== 200) {
     const message = str(response, 'message') || str(response, 'msg') || '未知错误'
+    if (isTransientRefreshFailure(code, message)) {
+      // 频控/会话冲突：token 未失效（手动刷新即可成功的那种），不计连败、不标重登；
+      // 记下退避时刻，由保活流程延迟一次自动重试
+      updated['refresh_retry_at'] = now() + REFRESH_RETRY_DELAY_MS
+      await upsert(updated)
+      return {
+        account: updated,
+        ok: false,
+        transient: true,
+        error: `刷新被限流(${code ?? '空'})：${message}，${REFRESH_RETRY_DELAY_MS / 60_000} 分钟后自动重试`,
+      }
+    }
     const fails = Number.isFinite(Number(updated['refresh_fail_count'])) ? Number(updated['refresh_fail_count']) + 1 : 1
     updated['refresh_fail_count'] = fails
     if (fails >= REFRESH_FAIL_THRESHOLD) {
@@ -147,6 +173,7 @@ export async function refreshAccountToken(
   delete updated['needs_relogin']
   delete updated['needs_relogin_reason']
   delete updated['refresh_fail_count']
+  delete updated['refresh_retry_at']
   await upsert(updated)
   return { account: updated, ok: true }
 }
@@ -172,7 +199,10 @@ export async function ensureFreshToken(
 
 export interface KeepaliveRow {
   email: string
+  accountId?: string
   status: 'ok' | 'failed' | 'missing_rt'
+  /** true = 频控类瞬时失败（保活流程应调度一次延迟重试） */
+  transient?: boolean
   error?: string
 }
 
@@ -192,6 +222,7 @@ export async function runKeepaliveCycle(
   const refreshed: KeepaliveRow[] = []
   for (const account of accounts) {
     const email = getStr(account, 'email') ?? accountDisplayNameOf(account)
+    const accountId = getStr(account, 'id')
     const expiresAt = normTsValue(account['expiresAt'])
     const stale = keepDays <= 0 || expiresAt === null || expiresAt - at < keepDays * 86_400_000
     if (!stale) continue
@@ -208,8 +239,8 @@ export async function runKeepaliveCycle(
     const result = await refreshAccountToken(account, upsert, deps)
     refreshed.push(
       result.ok
-        ? { email, status: 'ok' }
-        : { email, status: 'failed', error: getStr(result.account, 'needs_relogin_reason') ?? '刷新失败' },
+        ? { email, accountId, status: 'ok' }
+        : { email, accountId, status: 'failed', transient: result.transient === true, error: getStr(result.account, 'needs_relogin_reason') ?? result.error ?? '刷新失败' },
     )
   }
   return { checked: accounts.length, refreshed }

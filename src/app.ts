@@ -21,7 +21,7 @@ import { importFromAuthFile } from './core/auth-file.ts'
 import { switchAccount, type SwitchDeps } from './core/switch.ts'
 import { backupAuthFile } from './core/auth-file.ts'
 import { closeWorkbuddy, isWorkbuddyRunning, launchWorkbuddy } from './core/process.ts'
-import { ensureFreshToken, refreshAccountToken, runKeepaliveCycle } from './core/refresh.ts'
+import { ensureFreshToken, REFRESH_RETRY_DELAY_MS, refreshAccountToken, runKeepaliveCycle, type KeepaliveRow } from './core/refresh.ts'
 import {
   apiBaseFor,
   creditResult,
@@ -598,6 +598,26 @@ export async function keepaliveDaily(): Promise<void> {
   const config = await readConfig<CheckinConfig>('checkin-config.json', defaultCheckinConfig(false))
   const result = await runKeepaliveCycle(currentAccounts(), { keepaliveDays: config.keepalive_days }, persistUpdated)
   pushLog('info', '保活完成', result)
+  scheduleTransientRetries(result.refreshed)
+}
+
+// 频控类失败的延迟自动重试：每账号一次，重试仍频控则不叠加（下次保活兜底）
+const transientRetryTimers = new Map<string, NodeJS.Timeout>()
+function scheduleTransientRetries(rows: KeepaliveRow[]): void {
+  for (const row of rows) {
+    if (!row.transient || !row.accountId) continue
+    const id = row.accountId
+    if (transientRetryTimers.has(id)) continue
+    const t = setTimeout(async () => {
+      transientRetryTimers.delete(id)
+      try {
+        await loadAccounts()
+        await refreshOne(id)
+      } catch { pushLog('warn', '频控重试失败', { accountId: id }) }
+    }, REFRESH_RETRY_DELAY_MS)
+    t.unref?.()
+    transientRetryTimers.set(id, t)
+  }
 }
 
 // ---------------------------------------------------------- account ops

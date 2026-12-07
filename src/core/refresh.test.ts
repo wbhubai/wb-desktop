@@ -121,3 +121,62 @@ describe('keepalive cycle', () => {
     expect(current['access_token']).toBe('new-at')
   })
 })
+
+describe('transient refresh failures (频控不计连败、不标重登)', () => {
+  const NOW = 1_700_000_000_000
+  it('12153 频控失败不计连败、不标重登，写入退避时刻并标记 transient', async () => {
+    const updates: WbAccount[] = []
+    const http = async () => ({ code: 12153, message: '刷新太频繁，请稍后再试' })
+    const result = await runKeepaliveCycle(
+      [{ id: 'a', email: 'a@x.com', access_token: 'at', refresh_token: 'rt' }],
+      { keepaliveDays: 0 },
+      (updated) => updates.push({ ...updated }),
+      { now: () => NOW, http },
+    )
+    const row = result.refreshed[0] as KeepaliveRow
+    expect(row.status).toBe('failed')
+    expect(row.transient).toBe(true)
+    expect(row.accountId).toBe('a')
+    const updated = updates[updates.length - 1]!
+    expect(updated['needs_relogin']).toBeUndefined()
+    expect(updated['refresh_fail_count']).toBeUndefined()
+    expect(updated['refresh_retry_at']).toBe(NOW + 5 * 60_000)
+  })
+
+  it('连续多次频控也绝不走向重登计数', async () => {
+    const http = async () => ({ code: 12153, message: '刷新太频繁' })
+    let current: WbAccount = { id: 'a', email: 'a@x.com', access_token: 'at', refresh_token: 'rt' }
+    for (let i = 0; i < 5; i++) {
+      const batch: WbAccount[] = []
+      await runKeepaliveCycle([current], { keepaliveDays: 0 }, (u) => batch.push({ ...u }), { now: () => NOW + i * 60_000, http })
+      current = batch[batch.length - 1]!
+    }
+    expect(current['needs_relogin']).toBeUndefined()
+    expect(current['refresh_fail_count']).toBeUndefined()
+  })
+
+  it('文案带频繁语义（非已知码）同样按瞬时分类', async () => {
+    const updates: WbAccount[] = []
+    const http = async () => ({ code: 500, message: '操作过于频繁，请稍后再试' })
+    const result = await runKeepaliveCycle(
+      [{ id: 'a', email: 'a@x.com', access_token: 'at', refresh_token: 'rt' }],
+      { keepaliveDays: 0 },
+      (updated) => updates.push({ ...updated }),
+      { now: () => NOW, http },
+    )
+    expect((result.refreshed[0] as KeepaliveRow).transient).toBe(true)
+    expect(updates[updates.length - 1]!['refresh_fail_count']).toBeUndefined()
+  })
+
+  it('真失效（refresh token 无效类）仍计入连败走向重登', async () => {
+    const http = async () => ({ code: 12125, message: 'refresh token 无效' })
+    let current: WbAccount = { id: 'a', email: 'a@x.com', access_token: 'at', refresh_token: 'rt' }
+    for (let i = 0; i < 3; i++) {
+      const batch: WbAccount[] = []
+      await runKeepaliveCycle([current], { keepaliveDays: 0 }, (u) => batch.push({ ...u }), { now: () => NOW, http })
+      current = batch[batch.length - 1]!
+    }
+    expect(current['needs_relogin']).toBe(true)
+    expect(current['needs_relogin_reason']).toContain('12125')
+  })
+})
