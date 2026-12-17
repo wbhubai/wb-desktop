@@ -55,8 +55,7 @@
   .subtab:hover { color:var(--fg); }
   .subtab.active { background:#1d2230; color:var(--fg); border-color:var(--acc); }
   .grp-count { background:#262b36; color:var(--dim); border-radius:10px; padding:1px 8px; font-size:12px; }
-  .tbl-scroll { max-height:60vh; overflow-y:auto; }
-  .tbl-scroll th { position:sticky; top:0; background:var(--card); z-index:1; }
+  .model-bar { position:sticky; top:96px; z-index:2; background:var(--card); padding:6px 0; }
   .mono { font-family:Consolas, Menlo, monospace; }
   /* 网关代理页：左侧区域导航栏（粘性，随滚动高亮） */
   .gw-layout { display:flex; gap:14px; align-items:flex-start; }
@@ -193,12 +192,13 @@
         <button class="ghost" data-act="gw-key-rotate">重置</button>
       </div>
       <div class="muted wbstate" data-state="gw" style="margin-top:4px"></div>
-      <div class="row" style="margin-top:8px">
+      <div class="row model-bar" style="margin-top:8px">
         <div class="subtabs">
           <button class="subtab" data-act="model-tab" data-key="wb" id="modelTabWb">WorkBuddy · 积分计费</button>
           <button class="subtab" data-act="model-tab" data-key="zai" id="modelTabZai">Zai Coding · 包月</button>
         </div>
         <input id="gwModelSearch" style="flex:1; min-width:180px" placeholder="搜索模型 ID / 名称（跨上游）…" oninput="gwModelSearchInput()">
+        <button class="ghost" id="gwModelToggle" data-act="gw-models-toggle" style="display:none">展开全部</button>
       </div>
       <div class="muted" style="margin-top:4px"><span id="gwModelStats"></span> · 总清单 = 客户端 GET /v1/models；增删改在「上游账号」对应上游操作</div>
       <div id="gwModelCatalog" style="margin-top:6px"></div>
@@ -750,8 +750,8 @@ function renderModelCatalog(catalog) {
     // 跨上游搜索：合并命中（wb 在前 zai 在后），带上游徽标列
     const items = sortModelItems(wb.filter(match)).concat(sortModelItems(zai.filter(match)));
     el.innerHTML = items.length
-      ? '<div class="tbl-scroll"><table><tr><th>ID</th><th>上游</th><th>名称</th><th data-act="gw-model-sort" style="cursor:pointer" title="点击按倍率正序 / 倒序排序（再点一次恢复默认顺序）">能力' + sortMark + '</th><th>上下文/输出</th><th>标签</th><th>来源类型</th><th>最近调用成功</th><th></th></tr>' +
-        items.map(function (m) { return modelCatalogRow(m, true); }).join('') + '</table></div>'
+      ? '<table><tr><th>ID</th><th>上游</th><th>名称</th><th data-act="gw-model-sort" style="cursor:pointer" title="点击按倍率正序 / 倒序排序（再点一次恢复默认顺序）">能力' + sortMark + '</th><th>上下文/输出</th><th>标签</th><th>来源类型</th><th>最近调用成功</th><th></th></tr>' +
+        items.map(function (m) { return modelCatalogRow(m, true); }).join('') + '</table>'
       : '<div class="muted">无匹配「' + esc(st.q.trim()) + '」的模型</div>';
     return;
   }
@@ -765,12 +765,14 @@ function renderModelCatalog(catalog) {
     return;
   }
   // 展开/收起是同一个按钮、同一个位置（表格下方），只换文案——用户点完展开，收起就在原位
-  const toggleBtn = items.length > 5
-    ? '<div class="row" style="margin-top:4px"><button class="ghost" data-act="gw-models-toggle" data-key="' + key + '">' + (expanded ? '收起' : '展开其余 ' + hidden + ' 个') + '</button></div>'
-    : '';
-  const tableHtml = '<table><tr><th>ID</th><th>名称</th><th data-act="gw-model-sort" style="cursor:pointer" title="点击按倍率正序 / 倒序排序（再点一次恢复默认顺序）">能力' + sortMark + '</th><th>上下文/输出</th><th>标签</th><th>来源类型</th><th>最近调用成功</th><th></th></tr>' +
+  el.innerHTML = '<table><tr><th>ID</th><th>名称</th><th data-act="gw-model-sort" style="cursor:pointer" title="点击按倍率正序 / 倒序排序（再点一次恢复默认顺序）">能力' + sortMark + '</th><th>上下文/输出</th><th>标签</th><th>来源类型</th><th>最近调用成功</th><th></th></tr>' +
     visible.map(function (m) { return modelCatalogRow(m, false); }).join('') + '</table>';
-    el.innerHTML = (expanded && items.length > 5 ? '<div class="tbl-scroll">' + tableHtml + '</div>' : tableHtml) + toggleBtn;
+        const tglBtn = document.getElementById('gwModelToggle');
+    if (tglBtn) {
+      const show = items.length > 5;
+      tglBtn.style.display = show ? '' : 'none';
+      tglBtn.textContent = expanded ? '收起' : '展开全部 ' + items.length + ' 个';
+    }
 }
 function modelCatalogRow(m, withProvider) {
   const sourceLabel = { remote: '官方', builtin: '内置', manual: '手动', learned: '调用学习' };
@@ -801,10 +803,10 @@ function gwModelsToggle(btn) {
   st.expanded[key] = !st.expanded[key];
   saveModelUiState(st);
   renderModelCatalog(window.__modelCatalogFull || []);
-  // 展开后框内滚动容器可能把按钮推到视口下方：最小滚动让其可见（收起无位移）
-  if (st.expanded[key]) {
-    const t = document.querySelector('#gwModelCatalog [data-act="gw-models-toggle"]');
-    if (t) t.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  // 收起后页面变短，视口回锚到置顶工具栏（无长距滚动）
+  if (!st.expanded[key]) {
+    const bar = document.querySelector('.model-bar');
+    if (bar) bar.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }
 }
 // 左侧区域导航：点击平滑定位，滚动时高亮当前所在区域（scroll spy）
