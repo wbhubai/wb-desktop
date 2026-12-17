@@ -198,7 +198,7 @@
           <button class="subtab" data-act="model-tab" data-key="zai" id="modelTabZai">Zai Coding · 包月</button>
         </div>
         <input id="gwModelSearch" style="flex:1; min-width:180px" placeholder="搜索模型 ID / 名称（跨上游）…" oninput="gwModelSearchInput()">
-        <button class="ghost" id="gwModelToggle" data-act="gw-models-toggle" style="display:none">展开全部</button>
+        <button class="ghost" id="gwModelToggle" data-act="gw-models-toggle" style="display:none;min-width:76px;text-align:center">展开 ▼</button>
       </div>
       <div class="muted" style="margin-top:4px"><span id="gwModelStats"></span> · 总清单 = 客户端 GET /v1/models；增删改在「上游账号」对应上游操作</div>
       <div id="gwModelCatalog" style="margin-top:6px"></div>
@@ -771,7 +771,8 @@ function renderModelCatalog(catalog) {
     if (tglBtn) {
       const show = items.length > 5;
       tglBtn.style.display = show ? '' : 'none';
-      tglBtn.textContent = expanded ? '收起' : '展开全部 ' + items.length + ' 个';
+      tglBtn.textContent = expanded ? '收起 ▲' : '展开 ▼';
+      tglBtn.title = expanded ? '收起模型清单' : '展开全部 ' + items.length + ' 个模型';
     }
 }
 function modelCatalogRow(m, withProvider) {
