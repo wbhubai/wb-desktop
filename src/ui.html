@@ -55,6 +55,8 @@
   .subtab:hover { color:var(--fg); }
   .subtab.active { background:#1d2230; color:var(--fg); border-color:var(--acc); }
   .grp-count { background:#262b36; color:var(--dim); border-radius:10px; padding:1px 8px; font-size:12px; }
+  .tbl-scroll { max-height:60vh; overflow-y:auto; }
+  .tbl-scroll th { position:sticky; top:0; background:var(--card); z-index:1; }
   .mono { font-family:Consolas, Menlo, monospace; }
   /* 网关代理页：左侧区域导航栏（粘性，随滚动高亮） */
   .gw-layout { display:flex; gap:14px; align-items:flex-start; }
@@ -748,8 +750,8 @@ function renderModelCatalog(catalog) {
     // 跨上游搜索：合并命中（wb 在前 zai 在后），带上游徽标列
     const items = sortModelItems(wb.filter(match)).concat(sortModelItems(zai.filter(match)));
     el.innerHTML = items.length
-      ? '<table><tr><th>ID</th><th>上游</th><th>名称</th><th data-act="gw-model-sort" style="cursor:pointer" title="点击按倍率正序 / 倒序排序（再点一次恢复默认顺序）">能力' + sortMark + '</th><th>上下文/输出</th><th>标签</th><th>来源类型</th><th>最近调用成功</th><th></th></tr>' +
-        items.map(function (m) { return modelCatalogRow(m, true); }).join('') + '</table>'
+      ? '<div class="tbl-scroll"><table><tr><th>ID</th><th>上游</th><th>名称</th><th data-act="gw-model-sort" style="cursor:pointer" title="点击按倍率正序 / 倒序排序（再点一次恢复默认顺序）">能力' + sortMark + '</th><th>上下文/输出</th><th>标签</th><th>来源类型</th><th>最近调用成功</th><th></th></tr>' +
+        items.map(function (m) { return modelCatalogRow(m, true); }).join('') + '</table></div>'
       : '<div class="muted">无匹配「' + esc(st.q.trim()) + '」的模型</div>';
     return;
   }
@@ -766,8 +768,9 @@ function renderModelCatalog(catalog) {
   const toggleBtn = items.length > 5
     ? '<div class="row" style="margin-top:4px"><button class="ghost" data-act="gw-models-toggle" data-key="' + key + '">' + (expanded ? '收起' : '展开其余 ' + hidden + ' 个') + '</button></div>'
     : '';
-  el.innerHTML = '<table><tr><th>ID</th><th>名称</th><th data-act="gw-model-sort" style="cursor:pointer" title="点击按倍率正序 / 倒序排序（再点一次恢复默认顺序）">能力' + sortMark + '</th><th>上下文/输出</th><th>标签</th><th>来源类型</th><th>最近调用成功</th><th></th></tr>' +
-    visible.map(function (m) { return modelCatalogRow(m, false); }).join('') + '</table>' + toggleBtn;
+  const tableHtml = '<table><tr><th>ID</th><th>名称</th><th data-act="gw-model-sort" style="cursor:pointer" title="点击按倍率正序 / 倒序排序（再点一次恢复默认顺序）">能力' + sortMark + '</th><th>上下文/输出</th><th>标签</th><th>来源类型</th><th>最近调用成功</th><th></th></tr>' +
+    visible.map(function (m) { return modelCatalogRow(m, false); }).join('') + '</table>';
+    el.innerHTML = (expanded && items.length > 5 ? '<div class="tbl-scroll">' + tableHtml + '</div>' : tableHtml) + toggleBtn;
 }
 function modelCatalogRow(m, withProvider) {
   const sourceLabel = { remote: '官方', builtin: '内置', manual: '手动', learned: '调用学习' };
@@ -798,6 +801,11 @@ function gwModelsToggle(btn) {
   st.expanded[key] = !st.expanded[key];
   saveModelUiState(st);
   renderModelCatalog(window.__modelCatalogFull || []);
+  // 展开后框内滚动容器可能把按钮推到视口下方：最小滚动让其可见（收起无位移）
+  if (st.expanded[key]) {
+    const t = document.querySelector('#gwModelCatalog [data-act="gw-models-toggle"]');
+    if (t) t.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
 }
 // 左侧区域导航：点击平滑定位，滚动时高亮当前所在区域（scroll spy）
 function gwNavTo(btn) {
