@@ -5,9 +5,19 @@
 <title>WorkBuddy 账号助手</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
-  :root { --bg:#0f1115; --card:#171a21; --line:#262b36; --fg:#e6e9ef; --dim:#8b93a5; --acc:#4f8cff; --ok:#3fb96f; --err:#e5604f; --warn:#e0a53f; }
+  /* 设计令牌：三层文字 + 两级表面 + 统一圆角/动效时长。新增颜色一律走变量，不再散落字面量 */
+  :root {
+    --bg:#0f1115; --card:#171a21; --inset:#0d0f13; --line:#262b36; --line-soft:#1e222b;
+    --fg:#e6e9ef; --fg-2:#b6bdcb; --dim:#8b93a5;
+    --acc:#4f8cff; --acc-soft:#1d2230; --ok:#3fb96f; --err:#e5604f; --warn:#e0a53f;
+    --r-sm:6px; --r-md:8px; --r-lg:10px;
+    --sp-1:4px; --sp-2:6px; --sp-3:8px; --sp-4:10px; /* 垂直节奏四档，内联 margin 一律走变量 */
+    --ease:140ms cubic-bezier(.2,.6,.3,1);
+    --stick-th:0px; /* 粘性表头落点，由 syncStickyOffsets 按实际布局测量 */
+    --stick-th-bar:0px; /* 模型清单表头落点：在同样粘性的工具栏下方 */
+  }
   * { box-sizing:border-box; }
-  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.6 "Segoe UI",system-ui,sans-serif; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.6 "Segoe UI",system-ui,sans-serif; -webkit-font-smoothing:antialiased; }
   header { position:sticky; top:0; z-index:6; background:var(--bg); padding:12px 20px; border-bottom:1px solid var(--line); display:flex; gap:16px; align-items:center; flex-wrap:wrap; }
   header h1 { font-size:16px; margin:0; }
   .muted { color:var(--dim); font-size:12px; }
@@ -16,32 +26,58 @@
   .dot.off { background:#59627a; }
   .dot.err { background:var(--err); }
   nav.tabs { position:sticky; top:50px; z-index:5; background:var(--bg); border-bottom:1px solid var(--line); display:flex; gap:6px; padding:0 20px; }
-  .tab-btn { background:none; border:none; border-bottom:2px solid transparent; color:var(--dim); padding:10px 14px; font-size:14px; cursor:pointer; }
+  .tab-btn { background:none; border:none; border-bottom:2px solid transparent; color:var(--dim); padding:10px 14px; font-size:14px; cursor:pointer; font-family:inherit; display:inline-flex; align-items:center; gap:7px; transition:color var(--ease), border-color var(--ease); }
   .tab-btn:hover { color:var(--fg); }
   .tab-btn.active { color:var(--fg); border-bottom-color:var(--acc); font-weight:600; }
-  main { padding:20px; max-width:960px; margin:0 auto; }
+  /* 内联图标：统一 16px / 1.5 描边，跟随当前文字色 */
+  .ico { width:16px; height:16px; flex:none; stroke:currentColor; fill:none; stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; opacity:.9; }
+  main { padding:20px; max-width:1140px; margin:0 auto; }
   .tab-page { display:none; }
   .tab-page.active { display:block; }
-  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; margin-bottom:14px; }
-  .card h3 { margin:0 0 10px; font-size:14px; color:var(--dim); font-weight:600; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:var(--r-lg); padding:16px; margin-bottom:14px; }
+  .card h3 { margin:0 0 10px; font-size:14px; color:var(--fg-2); font-weight:600; }
   table { width:100%; border-collapse:collapse; font-size:13px; }
-  th,td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); }
-  th { color:var(--dim); font-weight:500; }
+  th,td { text-align:left; padding:7px 10px; border-bottom:1px solid var(--line-soft); vertical-align:middle; }
+  th { color:var(--dim); font-weight:500; white-space:nowrap; position:sticky; top:var(--stick-th); z-index:1; background:var(--card); }
+  /* 模型清单的表头让出同样粘性的工具栏（搜索框+页签），否则会被它盖住 */
+  #gwModelCatalog th { top:var(--stick-th-bar); }
+  /* 表头下沿补一条实线：吸住时与滚动内容有明确分界 */
+  th::after { content:''; position:absolute; left:0; right:0; bottom:-1px; height:1px; background:var(--line); }
+  td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
+  td { font-variant-numeric:tabular-nums; }
+  tbody tr:last-child td { border-bottom:none; }
+  /* 生成的表格把表头行直接放在 tbody 首行（无 thead），排除首行避免表头跟着悬停变色 */
+  tbody tr:not(:first-child):hover td { background:#1b1f28; }
   .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
-  button.act { background:var(--acc); border:none; color:#fff; padding:6px 14px; border-radius:6px; cursor:pointer; font-size:13px; }
-  button.ghost { background:none; border:1px solid var(--line); color:var(--fg); padding:5px 12px; border-radius:6px; cursor:pointer; }
-  input,select { background:#0d0f13; border:1px solid var(--line); color:var(--fg); padding:6px 10px; border-radius:6px; font-size:13px; }
-  .tag { display:inline-block; padding:1px 8px; border-radius:10px; font-size:12px; }
-  .tag.ok { background:#173527; color:var(--ok); }
-  .tag.err { background:#3a1d1a; color:var(--err); }
-  .tag.warn { background:#3a2f16; color:var(--warn); }
-  pre { background:#0d0f13; border:1px solid var(--line); border-radius:8px; padding:10px; overflow:auto; max-height:360px; font-size:12px; }
+  button.act { background:var(--acc); border:1px solid transparent; color:#fff; padding:6px 14px; border-radius:var(--r-sm); cursor:pointer; font-size:13px; font-family:inherit; white-space:nowrap; transition:background var(--ease), transform var(--ease); }
+  button.act:hover { background:#6b9dff; }
+  button.act:active { transform:translateY(1px); }
+  button.ghost { background:none; border:1px solid var(--line); color:var(--fg); padding:5px 12px; border-radius:var(--r-sm); cursor:pointer; font-size:13px; font-family:inherit; white-space:nowrap; transition:background var(--ease), border-color var(--ease), color var(--ease); }
+  button.ghost:hover { background:var(--acc-soft); border-color:#3a4254; }
+  button:disabled { opacity:.5; cursor:default; }
+  input,select { background:var(--inset); border:1px solid var(--line); color:var(--fg); padding:6px 10px; border-radius:var(--r-sm); font-size:13px; font-family:inherit; transition:border-color var(--ease); }
+  input:hover,select:hover { border-color:#3a4254; }
+  /* 焦点环只在键盘导航时出现（鼠标点击不闪），补齐原先完全缺失的焦点可见性 */
+  :focus { outline:none; }
+  :focus-visible { outline:2px solid var(--acc); outline-offset:2px; border-radius:var(--r-sm); }
+  input:focus-visible, select:focus-visible { outline:none; border-color:var(--acc); box-shadow:0 0 0 3px rgba(79,140,255,.22); }
+  /* 中性徽标也要有底色与描边：原先裸 .tag 无背景无边框，和普通文字没有区别，徽标语义丢失 */
+  .tag { display:inline-block; padding:1px 8px; border-radius:10px; font-size:12px; white-space:nowrap; background:#222733; color:var(--fg-2); border:1px solid var(--line); }
+  .tag.ok { background:#173527; color:var(--ok); border-color:#1f4a34; }
+  .tag.err { background:#3a1d1a; color:var(--err); border-color:#54261f; }
+  .tag.warn { background:#3a2f16; color:var(--warn); border-color:#54441d; }
+  /* 详情区随内容展开、长行折行：原先 max-height+overflow 会在页面滚动条之外再套一层滚动条 */
+  pre { background:var(--inset); border:1px solid var(--line); border-radius:var(--r-md); padding:10px; font-size:12px; white-space:pre-wrap; overflow-wrap:anywhere; }
   .kpis { display:flex; gap:12px; flex-wrap:wrap; }
-  .kpi { flex:1; min-width:150px; background:#0d0f13; border:1px solid var(--line); border-radius:8px; padding:10px 12px; }
-  .kpi b { display:block; font-size:20px; }
+  /* 空态/错误态：居中虚线框，与表格区分开——原先账号库无账号时只剩一排空表头 */
+  .empty { border:1px dashed var(--line); border-radius:var(--r-md); padding:18px 16px; text-align:center; color:var(--dim); font-size:13px; }
+  .empty b { display:block; color:var(--fg-2); font-weight:600; margin-bottom:4px; }
+  .empty.err { border-color:#54261f; color:var(--err); }
+  .kpi { flex:1; min-width:150px; background:var(--inset); border:1px solid var(--line); border-radius:var(--r-md); padding:10px 12px; }
+  .kpi b { display:block; font-size:20px; font-variant-numeric:tabular-nums; letter-spacing:-.01em; }
   .kpi span { color:var(--dim); font-size:12px; }
   .soon { color:var(--warn); } .expired { color:var(--err); }
-  details { margin-top:10px; border-top:1px solid var(--line); padding-top:8px; }
+  details { margin-top:var(--sp-4); border-top:1px solid var(--line); padding-top:8px; }
   details summary { cursor:pointer; color:var(--fg); font-size:13px; user-select:none; list-style:none; }
   details summary::-webkit-details-marker { display:none; } /* 原生折叠三角与下方 ▸/▾ 重复，隐藏 */
   details summary::before { content:'▸ '; color:var(--dim); }
@@ -51,18 +87,20 @@
   .ack-overlay .card { max-width:540px; width:92%; max-height:80vh; overflow:auto; }
   /* 卡片内页签：上游账号 / 模型清单共用同套样式 */
   .subtabs { display:flex; gap:6px; flex-wrap:wrap; }
-  .subtab { background:none; border:1px solid var(--line); color:var(--dim); padding:6px 14px; border-radius:6px; cursor:pointer; font-size:13px; }
-  .subtab:hover { color:var(--fg); }
-  .subtab.active { background:#1d2230; color:var(--fg); border-color:var(--acc); }
-  .grp-count { background:#262b36; color:var(--dim); border-radius:10px; padding:1px 8px; font-size:12px; }
-  .model-bar { position:sticky; top:96px; z-index:2; background:var(--card); padding:6px 0; }
+  .subtab { background:none; border:1px solid var(--line); color:var(--dim); padding:6px 14px; border-radius:var(--r-sm); cursor:pointer; font-size:13px; font-family:inherit; white-space:nowrap; transition:background var(--ease), border-color var(--ease), color var(--ease); }
+  .subtab:hover { color:var(--fg); border-color:#3a4254; }
+  .subtab.active { background:var(--acc-soft); color:var(--fg); border-color:var(--acc); }
+  .grp-count { background:var(--line); color:var(--dim); border-radius:10px; padding:1px 8px; font-size:12px; font-variant-numeric:tabular-nums; }
+  .model-bar { position:sticky; top:96px; z-index:3; background:var(--card); padding:6px 0; }
   .mono { font-family:Consolas, Menlo, monospace; }
   /* 网关代理页：左侧区域导航栏（粘性，随滚动高亮） */
   .gw-layout { display:flex; gap:14px; align-items:flex-start; }
-  .gw-rail { position:sticky; top:96px; display:flex; flex-direction:column; gap:2px; min-width:96px; flex-shrink:0; }
-  .gw-rail button { background:none; border:none; color:var(--dim); text-align:left; padding:7px 10px; border-radius:6px; cursor:pointer; font-size:13px; border-left:2px solid transparent; }
-  .gw-rail button:hover { color:var(--fg); }
-  .gw-rail button.active { color:var(--fg); background:#1d2230; border-left-color:var(--acc); }
+  /* 区域导航=侧边菜单：条目撑满栏宽、中性淡底标记当前项 + 左缘小色标定位（无边框≠按钮，色标比全高色条克制） */
+  .gw-rail { position:sticky; top:96px; display:flex; flex-direction:column; gap:4px; min-width:112px; flex-shrink:0; }
+  .gw-rail button { position:relative; background:none; border:none; color:var(--dim); text-align:left; padding:8px 12px; border-radius:var(--r-sm); cursor:pointer; font-size:13px; font-family:inherit; white-space:nowrap; transition:background var(--ease), color var(--ease); }
+  .gw-rail button:hover { color:var(--fg); background:#1b1f28; }
+  .gw-rail button.active { color:var(--fg); background:#1b1f28; }
+  .gw-rail button.active::before { content:''; position:absolute; left:0; top:7px; bottom:7px; width:3px; border-radius:2px; background:var(--acc); }
   .gw-main { flex:1; min-width:0; }
   #card-upstream, #card-proxy, #card-usage { scroll-margin-top: 100px; }
   /* 区域导航到达时的高亮脉冲：给视线一个落点 */
@@ -73,20 +111,20 @@
 <body>
 <header>
   <h1>WorkBuddy 账号助手 <span class="muted" id="appVersion" style="font-size:12px; font-weight:400"></span></h1>
-  <button class="act" data-act="show-declaration">使用声明</button>
+  <button class="ghost" data-act="show-declaration">使用声明</button>
   <div class="status" id="runStatus" title="正在获取运行状态…">
     <span class="dot" id="statusDot"></span><span id="statusText">检测中…</span>
   </div>
 </header>
 <nav class="tabs">
-  <button class="tab-btn" data-act="tab" data-tab="accounts">账号助手</button>
-  <button class="tab-btn" data-act="tab" data-tab="gateway">网关代理</button>
-  <button class="tab-btn" data-act="tab" data-tab="logs">操作日志</button>
+  <button class="tab-btn" data-act="tab" data-tab="accounts"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="5.5" r="2.75"/><path d="M2.75 13.5c.6-2.6 2.7-4 5.25-4s4.65 1.4 5.25 4"/></svg>账号助手</button>
+  <button class="tab-btn" data-act="tab" data-tab="gateway"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.5" width="12" height="4.5" rx="1.25"/><rect x="2" y="9" width="12" height="4.5" rx="1.25"/><path d="M4.5 4.75h.01M4.5 11.25h.01"/></svg>网关代理</button>
+  <button class="tab-btn" data-act="tab" data-tab="logs"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 2.75h9a1 1 0 0 1 1 1v8.5a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-8.5a1 1 0 0 1 1-1z"/><path d="M5.25 6h5.5M5.25 8.5h5.5M5.25 11h3"/></svg>操作日志</button>
 </nav>
 <main>
   <section class="tab-page" id="tab-accounts">
     <div class="card">
-      <div class="row" style="justify-content:space-between; margin-bottom:10px">
+      <div class="row" style="justify-content:space-between; margin-bottom:var(--sp-4)">
         <h3 style="margin:0">账号库</h3>
         <div class="row">
           <select id="wbVariant"><option value="cn">国内版 (cn)</option><option value="ai">国际版 (ai)</option></select>
@@ -95,18 +133,18 @@
         </div>
       </div>
       <div id="wbAccounts"></div>
-      <div class="row" style="margin-top:8px">
+      <div class="row" style="margin-top:var(--sp-3)">
         <span>手动操作：</span>
-        <button class="act" data-act="credits">刷新积分</button>
+        <button class="ghost" data-act="credits">刷新积分</button>
       </div>
-      <div id="wbCredits" class="kpis" style="margin-top:10px"></div>
+      <div id="wbCredits" class="kpis" style="margin-top:var(--sp-4)"></div>
     </div>
     <div class="card"><h3>签到 <span class="muted">— 勾选「自动执行」并保存后，后台每日为所有账号自动签到（可在高级里设置时间窗错峰）；手动按钮是一次性操作，不受勾选影响</span></h3>
       <div id="wbCheckinCfg"></div>
-      <div class="row" style="margin-top:8px">
+      <div class="row" style="margin-top:var(--sp-3)">
         <span>手动操作：</span>
         <button class="act" data-act="checkin-run">立即签到一轮</button>
-        <button class="act" data-act="growth-run">成长任务（上报/连登/抽奖）</button>
+        <button class="ghost" data-act="growth-run">成长任务（上报/连登/抽奖）</button>
         <span class="muted wbstate" data-state="checkin"></span>
       </div>
     </div>
@@ -114,16 +152,16 @@
       <div class="row">
         <label><input type="checkbox" id="wbTravelEnabled"> 自动执行</label>
         <span class="tag err" id="trState">自动：关</span>
-        <button class="ghost" data-act="travel-save">保存自动配置</button>
+        <button class="act" data-act="travel-save">保存自动配置</button>
       </div>
-      <div class="row" style="margin-top:8px">
+      <div class="row" style="margin-top:var(--sp-3)">
         <span>手动操作：</span>
         <button class="act" data-act="travel-run">立即派猫</button>
         <button class="act" data-act="travel-claim">立即领取</button>
-        <button class="act" data-act="travel-refresh">刷新状态</button>
+        <button class="ghost" data-act="travel-refresh">刷新状态</button>
         <span class="muted wbstate" data-state="travel"></span>
       </div>
-      <div id="wbTravel" style="margin-top:8px"></div>
+      <div id="wbTravel" style="margin-top:var(--sp-3)"></div>
     </div>
   </section>
   <section class="tab-page" id="tab-gateway">
@@ -139,7 +177,7 @@
         <button class="subtab" data-act="aup-tab" data-key="wb" id="aupTabWb">WorkBuddy · 积分计费</button>
         <button class="subtab" data-act="aup-tab" data-key="zai" id="aupTabZai">Zai Coding · 包月</button>
       </div>
-      <div id="aupWb" style="margin-top:10px">
+      <div id="aupWb" style="margin-top:var(--sp-4)">
         <div class="row">
           <span class="muted">使用账号</span>
           <select id="gwAccount" style="min-width:200px"></select>
@@ -150,35 +188,35 @@
           </select>
           <button class="act" id="gwSaveAccountBtn" data-act="gw-account-save">保存</button>
         </div>
-        <div class="row" style="margin-top:8px">
+        <div class="row" style="margin-top:var(--sp-3)">
           <span class="muted">模型获取</span>
           <button class="ghost" data-act="gw-models-sync">同步官方目录（免费）</button>
           <button class="ghost" data-act="gw-models-refresh">探测可用性（约 0.01 积分/个）</button>
           <span class="muted">来源：官方 /v3/config + 真实调用自动学习 + 手动添加</span>
         </div>
-        <div id="gwWbModelCatalog" style="margin-top:6px"></div>
-        <div class="row" style="margin-top:6px">
+        <div id="gwWbModelCatalog" style="margin-top:var(--sp-2)"></div>
+        <div class="row" style="margin-top:var(--sp-2)">
           <input id="gwModelAdd" style="flex:1" placeholder="手动添加 wb 模型 ID（如 kimi-k3）">
           <button class="ghost" data-act="gw-model-add">添加</button>
         </div>
-        <div class="muted wbstate" data-state="gw" style="margin-top:4px; min-height:18px"></div>
+        <div class="muted wbstate" data-state="gw" style="margin-top:var(--sp-1); min-height:18px"></div>
       </div>
-      <div id="aupZai" style="margin-top:10px; display:none">
+      <div id="aupZai" style="margin-top:var(--sp-4); display:none">
         <div class="row">
           <span class="muted">API Key</span>
           <input id="gwZaiKey" type="password" style="flex:1" placeholder="sk-…（仅存本机 gateway.json，不写入日志）">
           <button class="ghost" data-act="gw-zai-key-show">显示</button>
           <button class="act" data-act="gw-zai-key-save">保存</button>
         </div>
-        <div class="row" style="margin-top:8px">
+        <div class="row" style="margin-top:var(--sp-3)">
           <button class="ghost" data-act="gw-zai-sync">拉取模型</button>
           <button class="ghost" data-act="gw-zai-quota">查额度</button>
           <button class="ghost" data-act="gw-zai-disable">停用并清除 zai 模型</button>
           <span class="muted wbstate" data-state="gwzai" style="min-height:18px"></span>
         </div>
-        <div id="gwZaiQuota" style="margin-top:6px"></div>
-        <div id="gwZaiModels" style="margin-top:6px"></div>
-        <p class="muted" style="margin-top:6px">
+        <div id="gwZaiQuota" style="margin-top:var(--sp-2)"></div>
+        <div id="gwZaiModels" style="margin-top:var(--sp-2)"></div>
+        <p class="muted" style="margin-top:var(--sp-2)">
           模型以 <code>zai/</code> 前缀出现在「网关代理」的模型清单；调用时 model 填 <code>zai/&lt;模型id&gt;</code>，不计 wb 积分、按智谱套餐计。客户端无需改 baseURL 与虚拟 Key。
         </p>
       </div>
@@ -191,8 +229,8 @@
         <button class="ghost" data-act="gw-key-copy">复制</button>
         <button class="ghost" data-act="gw-key-rotate">重置</button>
       </div>
-      <div class="muted wbstate" data-state="gw" style="margin-top:4px"></div>
-      <div class="row model-bar" style="margin-top:8px">
+      <div class="muted wbstate" data-state="gw" style="margin-top:var(--sp-1)"></div>
+      <div class="row model-bar" style="margin-top:var(--sp-3)">
         <div class="subtabs">
           <button class="subtab" data-act="model-tab" data-key="wb" id="modelTabWb">WorkBuddy · 积分计费</button>
           <button class="subtab" data-act="model-tab" data-key="zai" id="modelTabZai">Zai Coding · 包月</button>
@@ -200,20 +238,20 @@
         <input id="gwModelSearch" style="flex:1; min-width:180px" placeholder="搜索模型 ID / 名称（跨上游）…" oninput="gwModelSearchInput()">
         <button class="ghost" id="gwModelToggle" data-act="gw-models-toggle" style="display:none;min-width:76px;text-align:center">展开 ▼</button>
       </div>
-      <div class="muted" style="margin-top:4px"><span id="gwModelStats"></span> · 总清单 = 客户端 GET /v1/models；增删改在「上游账号」对应上游操作</div>
-      <div id="gwModelCatalog" style="margin-top:6px"></div>
-      <p class="muted" style="margin-top:8px">
+      <div class="muted" style="margin-top:var(--sp-1)"><span id="gwModelStats"></span> · 总清单 = 客户端 GET /v1/models；增删改在「上游账号」对应上游操作</div>
+      <div id="gwModelCatalog" style="margin-top:var(--sp-2)"></div>
+      <p class="muted" style="margin-top:var(--sp-3)">
         接入：baseURL <code id="gwBaseHint">http://127.0.0.1:3081/v1</code>（OpenAI 格式 /chat/completions，或 Anthropic 格式 /v1/messages），API Key 填上方虚拟 Key。wb 模型积分按官方口径实时扣除（与 App 内一致）；<b>zai/ 前缀模型由智谱 Key 计费</b>。可用模型以总清单为准（/v1/models）。
       </p>
-      <p class="muted" id="gwLanHint" style="margin-top:4px"></p>
+      <p class="muted" id="gwLanHint" style="margin-top:var(--sp-1)"></p>
       <details>
         <summary>高级：签名改写（11128 防御 · 仅作用于 wb 通道）</summary>
-        <div class="muted" style="margin-top:6px">命中下表匹配句的提示内容，会被语义等价改写后转发给上游。</div>
-        <div class="row" style="margin-top:6px">
+        <div class="muted" style="margin-top:var(--sp-2)">命中下表匹配句的提示内容，会被语义等价改写后转发给上游。</div>
+        <div class="row" style="margin-top:var(--sp-2)">
           <button class="ghost" data-act="gw-sig-reset">恢复默认</button>
         </div>
-        <div id="gwSignatures" style="margin-top:6px"></div>
-        <div class="row" style="margin-top:6px">
+        <div id="gwSignatures" style="margin-top:var(--sp-2)"></div>
+        <div class="row" style="margin-top:var(--sp-2)">
           <input id="gwSigMatch" style="flex:2" placeholder="匹配句（客户端系统提示中的原文）">
           <input id="gwSigReplacement" style="flex:1" placeholder="改写为（语义等价）">
           <button class="act" data-act="gw-sig-add">添加</button>
@@ -222,11 +260,11 @@
     </div>
     <div class="card" id="card-usage"><h3>调用统计</h3>
       <div class="row">
-        <button class="act" id="gwUsageRefreshBtn" data-act="gw-usage-refresh">刷新统计</button>
+        <button class="ghost" id="gwUsageRefreshBtn" data-act="gw-usage-refresh">刷新统计</button>
         <span class="muted" id="gwUsageState"></span>
       </div>
-      <div id="gwZaiWindow" class="muted" style="margin-top:6px"></div>
-      <div id="gwUsage" style="margin-top:8px"></div>
+      <div id="gwZaiWindow" class="muted" style="margin-top:var(--sp-2)"></div>
+      <div id="gwUsage" style="margin-top:var(--sp-3)"></div>
     </div>
       </div>
     </div>
@@ -237,14 +275,14 @@
         <button class="ghost" data-act="logs-refresh">刷新</button>
         <label class="muted"><input type="checkbox" id="logsAuto"> 每 30 秒自动刷新</label>
       </div>
-      <div id="runLogs" style="margin-top:8px"></div>
+      <div id="runLogs" style="margin-top:var(--sp-3)"></div>
     </div>
     <div class="card"><h3>操作输出 <span class="muted">— 点各卡片操作按钮产生的结果（点击行查看完整详情）</span></h3>
-      <div id="wbLogs" style="margin-top:8px"></div>
+      <div id="wbLogs" style="margin-top:var(--sp-3)"></div>
     </div>
   </section>
 </main>
-<footer class="muted" style="max-width:960px; margin:0 auto 18px; padding:0 20px;">
+<footer class="muted" style="max-width:1140px; margin:0 auto 18px; padding:0 20px;">
   本工具仅供个人自用账号管理（与腾讯官方无关联，自动化操作存在账号风险）；完整声明见项目 README「使用声明（必读）」。
 </footer>
 <div class="ack-overlay" id="ackOverlay">
@@ -254,12 +292,12 @@
       <p>本项目（wb-desktop）的开发初衷只有一个：<b>方便个人管理自己的 WorkBuddy / CodeBuddy 账号</b>——登录态管理、自动签到、猫猫旅行、成长任务，以及把自己的账号积分包装成本地模型网关供自己的 AI 工具使用。它是免费、开源、按「原样」提供的个人自用工具。</p>
       <p><b>特别提示</b>：本项目包含对上游接口的自动化调用与部分逆向实现（签到协议、成长任务事件上报、通道签名改写等）。这些机制可能随上游升级而失效，也可能触碰平台风控——<b>使用即表示理解并接受相应的账号风险</b>。</p>
       <p>若发现以下滥用行为，我们表达最强烈的反对：</p>
-      <ul style="margin:4px 0; padding-left:18px;">
+      <ul style="margin:var(--sp-1) 0; padding-left:18px;">
         <li>批量注册小号 / 收购账号，对外提供付费 API、共享池、代充等业务；</li>
         <li>二次加壳、捆绑卡密（授权码）售卖，或以「公益服」「低价中转」等名义变相收费分发。</li>
       </ul>
       <p>声明如下：</p>
-      <ol style="margin:4px 0; padding-left:18px;">
+      <ol style="margin:var(--sp-1) 0; padding-left:18px;">
         <li><b>一切商用 / 售卖行为与本项目及作者无关。</b>本项目不授权、不支持、不参与任何面向公众的 API 售卖、账号池出租、卡密收费分发；行为人由此产生的一切后果自行承担。</li>
         <li><b>自动化操作与转售接口配额违反目标平台服务条款。</b>由此导致的账号封禁、条款违约或法律风险由使用者自行承担，作者不对使用结果负责。</li>
         <li><b>请勿购买任何「收费版」「卡密版」「公益中转版」。</b>本项目永远免费开源；无法审计的分发存在窃取凭证（明文 token）的风险。</li>
@@ -326,6 +364,9 @@ function switchTab(tab) {
   document.querySelectorAll('.tab-btn[data-act="tab"]').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
   document.querySelectorAll('.tab-page').forEach(p => p.classList.toggle('active', p.id === 'tab-' + tab));
   try { localStorage.setItem('wb-tab', tab); } catch {}
+  // 网关页此前处于隐藏态时（如启动落在其他页签），粘性落点是按 bar 高度 0 测的；
+  // 显示后必须重测，否则模型清单表头会吸进工具栏底下被盖住
+  syncStickyOffsets();
   if (tab === 'logs') loadRunLogs();
 }
 
@@ -343,9 +384,13 @@ async function loadStatus() {
       ? '内网接入地址：' + s.lan.hosts.map(h => 'http://' + h + ':' + s.lan.port + '/v1').join(' 或 ')
       : '如需局域网设备接入，启动时设置 WB_LAN_PORT（默认 9527，设为 0 关闭）';
     document.getElementById('gwBaseHint').textContent = 'http://127.0.0.1:' + s.localPort + '/v1';
+    // 状态文案写入可能改变 header 高度（窄窗口下 flex-wrap 折行），粘性落点需重测
+    syncStickyOffsets();
   } catch (e) {
     const dot = document.getElementById('statusDot');
     dot.classList.add('err');
+    // 失败文案同样会改变 header 高度，与成功分支同一不变式：写完必重测
+    syncStickyOffsets();
     document.getElementById('statusText').textContent = '状态获取失败';
   }
 }
@@ -371,7 +416,7 @@ function renderRunLogList() {
   if (!Array.isArray(runLogEntries) || runLogEntries.length === 0) { box.innerHTML = '<span class="muted">（暂无运行日志——后台循环与请求处理的事件会出现在这里）</span>'; return; }
   box.innerHTML = '<table><tr><th>时间</th><th>级别</th><th>内容</th></tr>' +
     runLogEntries.map((e, i) => '<tr data-runlog="' + i + '"><td>' + (e.ts ? new Date(e.ts).toLocaleTimeString() : '?') + '</td><td>' + levelTag(e.level) + '</td><td>' + esc(e.message || '') + '</td></tr>').join('') +
-    '</table><pre id="runLogDetail" style="display:none; margin-top:8px"></pre>';
+    '</table><pre id="runLogDetail" style="display:none; margin-top:var(--sp-3)"></pre>';
 }
 function showRunLogDetail(i) {
   const panel = document.getElementById('runLogDetail');
@@ -401,7 +446,7 @@ function renderOpOutputs() {
   if (!opOutputs.length) { box.innerHTML = '<span class="muted">（暂无操作输出——点各卡片的操作按钮后，结果会列在这里，点击行查看完整详情）</span>'; return; }
   box.innerHTML = '<table><tr><th>时间</th><th>操作</th></tr>' +
     opOutputs.map((o, i) => '<tr data-oplog="' + i + '"><td>' + new Date(o.ts).toLocaleTimeString() + '</td><td>' + esc(o.title) + '</td></tr>').join('') +
-    '</table><pre id="opLogDetail" style="display:none; margin-top:8px"></pre>';
+    '</table><pre id="opLogDetail" style="display:none; margin-top:var(--sp-3)"></pre>';
 }
 function showOpLogDetail(i) {
   const panel = document.getElementById('opLogDetail');
@@ -450,24 +495,34 @@ function metaRow(a) {
     '<tr class="acct-feedback" data-feedback="' + esc(a.id) + '" style="display:none"><td colspan="5" class="muted"></td></tr>';
 }
 async function loadWb() {
-  // 分块容错：任一接口失败保留页面上已有的内容，不让整页渲染中断
+  // 分块容错：任一接口失败不影响其余区块渲染；但首次加载失败必须给出提示，
+  // 否则用户看到的是空白区域（旧逻辑 catch{} 静默吞掉，页面无任何反馈）
   try {
     const accs = await api('/accounts');
-    document.getElementById('wbAccounts').innerHTML = '<table><tr><th>账号</th><th>档位</th><th>过期</th><th>状态</th><th>操作</th></tr>' +
-      (accs.accounts || []).map(metaRow).join('') + '</table>';
-  } catch {}
+    const list = accs.accounts || [];
+    document.getElementById('wbAccounts').innerHTML = list.length
+      ? '<table><tr><th>账号</th><th>档位</th><th>过期</th><th>状态</th><th>操作</th></tr>' + list.map(metaRow).join('') + '</table>'
+      : '<div class="empty"><b>还没有账号</b>点右上角「扫码登录」添加第一个 WorkBuddy 账号；添加后这里会显示档位、过期时间与登录状态</div>';
+  } catch (e) {
+    const box = document.getElementById('wbAccounts');
+    // 已有内容时不覆盖（避免闪烁），只在空着时补错误提示
+    if (!box.querySelector('table, .empty')) box.innerHTML = '<div class="empty err">账号列表加载失败：' + esc(String(e && e.message ? e.message : e)) + '</div>';
+  }
   try {
     const cfg = await api('/checkin/config');
     document.getElementById('wbCheckinCfg').innerHTML = checkinForm(cfg);
   } catch {}
-  try { renderTravel(await api('/travel/status')); } catch {}
+  try { renderTravel(await api('/travel/status')); } catch (e) {
+    const box = document.getElementById('wbTravel');
+    if (box && !box.querySelector('table, .empty')) box.innerHTML = '<div class="empty err">旅行状态加载失败：' + esc(String(e && e.message ? e.message : e)) + '</div>';
+  }
 }
 function checkinForm(c) {
   return '<div class="row"><label><input type="checkbox" id="ckEn"' + (c.enabled ? ' checked' : '') + '> 自动执行</label>' +
     '<span class="tag ' + (c.enabled ? 'ok' : 'err') + '" id="ckState">' + (c.enabled ? '自动：开' : '自动：关') + '</span>' +
-    '<button class="ghost" data-act="checkin-save">保存自动配置</button></div>' +
-    '<details style="border-top:none; margin-top:6px; padding-top:0"><summary>高级：时间窗与保活</summary>' +
-    '<div class="row" style="margin-top:6px">' +
+    '<button class="act" data-act="checkin-save">保存自动配置</button></div>' +
+    '<details style="border-top:none; margin-top:var(--sp-2); padding-top:0"><summary>高级：时间窗与保活</summary>' +
+    '<div class="row" style="margin-top:var(--sp-2)">' +
     '<span class="muted">时间窗</span>' +
     '<input id="ckStart" value="' + esc(c.checkin_start) + '" placeholder="开始 HH:MM" size="8">' +
     '<input id="ckEnd" value="' + esc(c.checkin_end) + '" placeholder="结束 HH:MM" size="8">' +
@@ -501,8 +556,11 @@ function renderTravel(r) {
   if (st) { st.textContent = r.enabled ? '自动：开' : '自动：关'; st.className = 'tag ' + (r.enabled ? 'ok' : 'err'); }
   const en = document.getElementById('wbTravelEnabled');
   if (en) en.checked = !!r.enabled;
-  document.getElementById('wbTravel').innerHTML = '<table><tr><th>账号</th><th>状态</th></tr>' +
-    (r.accounts || []).map(a => '<tr><td>' + esc(a.name) + '</td><td><span class="tag ' + (a.label === 'finished' ? 'ok' : a.label === 'unsupported' ? 'err' : a.label === 'traveling' ? 'ok' : 'warn') + '">' + esc(a.label) + (a.locationName ? ' · ' + esc(a.locationName) : '') + '</span></td></tr>').join('') + '</table>';
+  const list = r.accounts || [];
+  document.getElementById('wbTravel').innerHTML = list.length
+    ? '<table><tr><th>账号</th><th>状态</th></tr>' +
+      list.map(a => '<tr><td>' + esc(a.name) + '</td><td><span class="tag ' + (a.label === 'finished' ? 'ok' : a.label === 'unsupported' ? 'err' : a.label === 'traveling' ? 'ok' : 'warn') + '">' + esc(a.label) + (a.locationName ? ' · ' + esc(a.locationName) : '') + '</span></td></tr>').join('') + '</table>'
+    : '<div class="empty">还没有账号可派猫——添加账号后这里会显示各账号的旅行状态</div>';
 }
 async function wbTravelRefresh() {
   wbState('状态刷新：同步官方状态…', 'travel');
@@ -533,7 +591,7 @@ async function loadGateway() {
     // 按 provider 分小计：wb 记积分，zai 包月只记次数与 tokens（服务端已算好 s.zai）
     const zaiS = s.zai || { requests: 0, promptTokens: 0, completionTokens: 0 };
     const zaiEstToday = (zaiS.estTodayCredit !== undefined && zaiS.estTodayCredit !== null) ? ' · 今日 ≈' + fmtCredit(zaiS.estTodayCredit) : '';
-    html += '<div class="row" style="margin-bottom:8px">' +
+    html += '<div class="row" style="margin-bottom:var(--sp-3)">' +
       '<span class="tag ' + (s.errors > 0 ? 'warn' : 'ok') + '">累计 ' + s.requests + ' 次请求</span>' +
       '<span class="tag ok">成功 ' + s.ok + '</span>' +
       (s.errors > 0 ? '<span class="tag err">失败 ' + s.errors + '</span>' : '') +
@@ -546,7 +604,7 @@ async function loadGateway() {
         : '<span class="tag">包月</span>';
     };
     let hasZaiEst = false;
-    html += '<table><tr><th>模型</th><th>上游</th><th>请求</th><th>tokens(入+出)</th><th>积分</th><th>今日积分</th></tr>' +
+    html += '<table><tr><th>模型</th><th>上游</th><th class="num">请求</th><th class="num">tokens(入+出)</th><th class="num">积分</th><th class="num">今日积分</th></tr>' +
       s.byModel.map(function (m) {
         const isZai = m.provider === 'zai' || String(m.model).indexOf('zai/') === 0;
         const badge = isZai ? '<span class="tag ok">zai</span>' : '<span class="tag">wb</span>';
@@ -557,13 +615,13 @@ async function loadGateway() {
           todayCell = estCell(m.estTodayCredit);
           if (m.estTodayCredit !== undefined && m.estTodayCredit !== null) hasZaiEst = true;
         }
-        return '<tr><td>' + esc(m.model) + '</td><td>' + badge + '</td><td>' + m.requests + '</td><td>' + m.promptTokens + ' + ' + m.completionTokens + '</td><td>' + creditCell + '</td><td>' + todayCell + '</td></tr>';
-      }).join('') + '</table>' + (hasZaiEst ? '<div class="muted" style="margin-top:4px">zai 行 ≈ 值为按同款 wb 模型费率折算的估算（包月套餐无实际积分扣费）</div>' : '');
+        return '<tr><td>' + esc(m.model) + '</td><td>' + badge + '</td><td class="num">' + m.requests + '</td><td class="num">' + m.promptTokens + ' + ' + m.completionTokens + '</td><td class="num">' + creditCell + '</td><td class="num">' + todayCell + '</td></tr>';
+      }).join('') + '</table>' + (hasZaiEst ? '<div class="muted" style="margin-top:var(--sp-1)">zai 行 ≈ 值为按同款 wb 模型费率折算的估算（包月套餐无实际积分扣费）</div>' : '');
   }
-  html += '<div class="muted" style="margin-top:10px">最近 ' + Math.min(usage.length, 30) + ' / ' + usage.length + ' 条调用明细</div>';
+  html += '<div class="muted" style="margin-top:var(--sp-4)">最近 ' + Math.min(usage.length, 30) + ' / ' + usage.length + ' 条调用明细</div>';
   const categoryLabel = { rate_limit_error: '限流', authentication_error: '鉴权', not_found_error: '不存在', invalid_request_error: '请求', overloaded_error: '过载', api_error: '服务端', client_aborted: '已取消' };
-  html += '<table style="margin-top:4px"><tr><th>时间</th><th>账号</th><th>模型</th><th>tokens</th><th>积分</th><th>状态</th><th>分类</th></tr>' +
-    (usage.length ? usage.slice(0, 30).map(u => { const isZai = u.account === 'zai' || String(u.model).indexOf('zai/') === 0; return '<tr><td>' + new Date(u.ts).toLocaleTimeString() + '</td><td>' + esc(u.account) + '</td><td>' + esc(u.model) + '</td><td>' + (u.promptTokens || 0) + ' + ' + (u.completionTokens || 0) + '</td><td>' + (isZai ? '<span class="tag">包月</span>' : (u.credit === null || u.credit === undefined ? '—' : u.credit)) + '</td><td>' + (u.ok ? '<span class="tag ok">成功</span>' : '<span class="tag err" title="' + esc(u.error || '') + '">失败</span>') + '</td><td>' + (u.category ? '<span class="tag ' + (u.category === 'rate_limit_error' || u.category === 'client_aborted' ? 'warn' : 'err') + '">' + esc(categoryLabel[u.category] || u.category) + '</span>' : '') + '</td></tr>'; }).join('') : '<tr><td colspan="7" class="muted">暂无调用记录</td></tr>') + '</table>';
+  html += '<table style="margin-top:var(--sp-1)"><tr><th>时间</th><th>账号</th><th>模型</th><th class="num">tokens</th><th class="num">积分</th><th>状态</th><th>分类</th></tr>' +
+    (usage.length ? usage.slice(0, 30).map(u => { const isZai = u.account === 'zai' || String(u.model).indexOf('zai/') === 0; return '<tr><td>' + new Date(u.ts).toLocaleTimeString() + '</td><td>' + esc(u.account) + '</td><td>' + esc(u.model) + '</td><td class="num">' + (u.promptTokens || 0) + ' + ' + (u.completionTokens || 0) + '</td><td class="num">' + (isZai ? '<span class="tag">包月</span>' : (u.credit === null || u.credit === undefined ? '—' : u.credit)) + '</td><td>' + (u.ok ? '<span class="tag ok">成功</span>' : '<span class="tag err" title="' + esc(u.error || '') + '">失败</span>') + '</td><td>' + (u.category ? '<span class="tag ' + (u.category === 'rate_limit_error' || u.category === 'client_aborted' ? 'warn' : 'err') + '">' + esc(categoryLabel[u.category] || u.category) + '</span>' : '') + '</td></tr>'; }).join('') : '<tr><td colspan="7" class="muted">暂无调用记录</td></tr>') + '</table>';
   document.getElementById('gwUsage').innerHTML = html;
   } catch {}
   // zai 套餐点数窗口快照（全渠道权威口径；30s 服务端缓存，静默失败不影响统计）
@@ -651,12 +709,13 @@ async function gwZaiQuota(btn) {
         const noPct = (w.percent === null || w.percent === undefined);
         const percentText = noPct ? '不可用' : (w.percent + '%');
         const bar = noPct ? '' :
-          '<div style="height:6px;background:var(--line,#2a3550);border-radius:3px;margin-top:4px"><div style="height:6px;border-radius:3px;width:' + w.percent + '%;background:' + (w.percent >= 90 ? '#e5484d' : (w.percent >= 70 ? '#f5a623' : '#46a758')) + '"></div></div>';
+          // 状态色走全站令牌（原先三档硬编码色与 --err/--warn/--ok 是两套近似色）；--line 在 :root 恒有定义，无需 fallback
+          '<div style="height:6px;background:var(--line);border-radius:3px;margin-top:var(--sp-1)"><div style="height:6px;border-radius:3px;width:' + w.percent + '%;background:' + (w.percent >= 90 ? 'var(--err)' : (w.percent >= 70 ? 'var(--warn)' : 'var(--ok)')) + '"></div></div>';
         const reset = w.nextResetAt ? ' · ' + new Date(w.nextResetAt).toLocaleTimeString() + ' 重置' : '';
         const used = (w.used === null || w.used === undefined) ? '—' : w.used;
         const limit = (w.limit === null || w.limit === undefined) ? '—' : w.limit;
         const remain = (w.remaining === null || w.remaining === undefined) ? '' : ' · 剩 ' + w.remaining;
-        return '<div style="margin-top:8px"><b>' + esc(w.label || w.type) + '</b> <span class="muted">' + used + ' / ' + limit + remain + ' · 已用 ' + percentText + reset + '</span>' + bar + '</div>';
+        return '<div style="margin-top:var(--sp-3)"><b>' + esc(w.label || w.type) + '</b> <span class="muted">' + used + ' / ' + limit + remain + ' · 已用 ' + percentText + reset + '</span>' + bar + '</div>';
       }).join('');
       el.innerHTML = (r.plan ? '<span class="tag ok">' + esc(r.plan) + '</span> ' : '') +
         '<span class="muted">查询于 ' + new Date(r.fetchedAt).toLocaleTimeString() + '（30s 缓存）</span>' +
@@ -753,6 +812,7 @@ function renderModelCatalog(catalog) {
       ? '<table><tr><th>ID</th><th>上游</th><th>名称</th><th data-act="gw-model-sort" style="cursor:pointer" title="点击按倍率正序 / 倒序排序（再点一次恢复默认顺序）">能力' + sortMark + '</th><th>上下文/输出</th><th>标签</th><th>来源类型</th><th>最近调用成功</th><th></th></tr>' +
         items.map(function (m) { return modelCatalogRow(m, true); }).join('') + '</table>'
       : '<div class="muted">无匹配「' + esc(st.q.trim()) + '」的模型</div>';
+    syncStickyOffsets();
     return;
   }
   const key = st.modelTab;
@@ -762,6 +822,7 @@ function renderModelCatalog(catalog) {
   const hidden = items.length - visible.length;
   if (!items.length) {
     el.innerHTML = '<div class="muted">暂无模型——在「上游账号」对应上游配置并拉取</div>';
+    syncStickyOffsets();
     return;
   }
   // 展开/收起是同一个按钮、同一个位置（表格下方），只换文案——用户点完展开，收起就在原位
@@ -774,6 +835,8 @@ function renderModelCatalog(catalog) {
       tglBtn.textContent = expanded ? '收起 ▲' : '展开 ▼';
       tglBtn.title = expanded ? '收起模型清单' : '展开全部 ' + items.length + ' 个模型';
     }
+  // 工具栏高度可能随页签计数文案变化（如「3 / 10」），重渲染后重新测量表头落点
+  syncStickyOffsets();
 }
 function modelCatalogRow(m, withProvider) {
   const sourceLabel = { remote: '官方', builtin: '内置', manual: '手动', learned: '调用学习' };
@@ -834,6 +897,16 @@ function syncStickyOffsets() {
   const cardMargin = header.offsetHeight + tabs.offsetHeight + 8;
   __gwSpyReach = cardMargin + 40; // 判定线 = 落点 + 40px：定位完成后 spy 能算出同一答案
   document.querySelectorAll('#card-upstream, #card-proxy, #card-usage').forEach(function (c) { c.style.scrollMarginTop = cardMargin + 'px'; });
+  // 所有粘性元素的落点都紧贴页签栏下沿（零缝隙）：留 8px 空隙会让滚动中的
+  // 半行内容从缝隙里透出来；贴住后页签栏的边线就是表头的上界，无需衬底
+  const stickyTop = header.offsetHeight + tabs.offsetHeight;
+  // 模型清单工具栏吸在页签栏之下（原先写死 96px，实测 56+43=99px，会滑到页签栏底下）
+  const bar = document.querySelector('.model-bar');
+  if (bar) bar.style.top = stickyTop + 'px';
+  // 粘性表头落点：紧贴页签栏下沿
+  document.documentElement.style.setProperty('--stick-th', stickyTop + 'px');
+  // 清单表头还要让出工具栏自身高度
+  document.documentElement.style.setProperty('--stick-th-bar', (stickyTop + (bar ? bar.offsetHeight : 0)) + 'px');
 }
 window.addEventListener('resize', syncStickyOffsets);
 function flashCard(card) {
