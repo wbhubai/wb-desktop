@@ -19,6 +19,16 @@ import { existsSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { buildAuthHeaders, findAccountIn, getStr, isEnvelope, type WbAccount } from './core/account.ts'
 import { refreshAccountToken } from './core/refresh.ts'
+import {
+  KILO_DEFAULT_BASE_URL,
+  KILO_MODEL_PREFIX,
+  fetchKiloCatalog,
+  kiloReasoningPatch,
+  kiloTurnHeaders,
+  kiloUpstreamId as kiloUpstreamIdOf,
+  normalizeKiloChunk,
+  normalizeKiloErrorBody,
+} from './core/kilo.ts'
 
 const UPSTREAM_HOST = 'https://www.workbuddy.cn'
 const UPSTREAM_FAILOVER_HOST = 'https://wb.tencentbuddy.com'
@@ -62,8 +72,8 @@ export interface ModelInfo {
   tags?: string[]
   /** 来源：remote=官方目录（/v3/config ∪ 企业端点 ∪ zai models），builtin=离线兜底，manual=手动添加，learned=真实调用成功 */
   source: 'remote' | 'builtin' | 'manual' | 'learned'
-  /** 上游归属：wb=WorkBuddy 积分（缺省），zai=智谱 Coding 套餐（id 带 zai/ 前缀） */
-  provider?: 'wb' | 'zai'
+  /** 上游归属：wb=WorkBuddy 积分（缺省），zai=智谱 Coding 套餐（id 带 zai/ 前缀），kilo=Kilo 免费池（id 带 kilo/ 前缀） */
+  provider?: 'wb' | 'zai' | 'kilo'
   /** 最近一次真实调用成功时间（台账学习） */
   lastSeenAt?: number
 }
@@ -151,14 +161,25 @@ export function learnModelInCatalog(catalog: ModelInfo[], id: string, now: numbe
   return catalog
 }
 
-/** 模型 id → 上游归属：zai/ 前缀即 zai，其余 wb（含脏数据防御）。 */
-export function providerFor(id: string): 'wb' | 'zai' {
+/** 模型 id → 上游归属：zai/ 前缀即 zai，kilo/ 前缀即 kilo 免费池，其余 wb（含脏数据防御）。 */
+export function providerFor(id: string): 'wb' | 'zai' | 'kilo' {
+  if (id.startsWith(KILO_MODEL_PREFIX)) return 'kilo'
   return id.startsWith(ZAI_MODEL_PREFIX) ? 'zai' : 'wb'
 }
 
 /** 请求分派判定：zai/ 前缀模型走智谱上游。 */
 export function isZaiModel(id: string): boolean {
   return providerFor(id) === 'zai'
+}
+
+/** 请求分派判定：kilo/ 前缀模型走 Kilo 免费池（零凭据）。 */
+export function isKiloModel(id: string): boolean {
+  return providerFor(id) === 'kilo'
+}
+
+/** kilo/ 前缀模型剥前缀后的上游真实模型 id；无前缀原样返回。 */
+export function kiloUpstreamId(model: string): string {
+  return kiloUpstreamIdOf(model)
 }
 
 /** zai/ 前缀模型剥前缀后的上游真实模型 id；无前缀原样返回。 */
@@ -248,6 +269,8 @@ export interface GatewayConfig {
   zaiApiKey?: string
   /** Zai 上游 base URL（默认国产区 coding 端点，可覆盖） */
   zaiBaseUrl?: string
+  /** Kilo 免费池 base URL（默认公共网关，可覆盖；零凭据车道，无 Key 字段） */
+  kiloBaseUrl?: string
 }
 
 export interface SignatureRewrite {
@@ -365,6 +388,10 @@ export function migrateModelCatalog(stored: ModelInfo[] | undefined, legacyModel
 }
 
 export async function gatewayConfig(): Promise<GatewayConfig> {
+  const normalizeBaseUrl = (value: string | undefined, fallback: string): string => {
+    const trimmed = value?.trim().replace(/\/+$/, '')
+    return trimmed ? trimmed : fallback
+  }
   const config = await readConfig<Partial<GatewayConfig>>('gateway.json', {})
   const custom = Array.isArray(config.customSignatureRewrites) ? config.customSignatureRewrites : deriveCustomRewrites(config.signatureRewrites)
   const effective = effectiveRewrites(custom, config.remoteSignatureRewrites)
@@ -376,7 +403,8 @@ export async function gatewayConfig(): Promise<GatewayConfig> {
       modelCatalog,
       thinking: config.thinking ?? DEFAULT_THINKING,
       signatureRewrites: effective,
-      zaiBaseUrl: config.zaiBaseUrl?.trim() ? config.zaiBaseUrl.trim() : ZAI_DEFAULT_BASE_URL,
+      zaiBaseUrl: normalizeBaseUrl(config.zaiBaseUrl, ZAI_DEFAULT_BASE_URL),
+      kiloBaseUrl: normalizeBaseUrl(config.kiloBaseUrl, KILO_DEFAULT_BASE_URL),
       ...(config.zaiApiKey ? { zaiApiKey: config.zaiApiKey } : {}),
       ...(config.rulesUrl !== undefined ? { rulesUrl: config.rulesUrl } : {}),
       ...(config.activeAccountId !== undefined ? { activeAccountId: config.activeAccountId } : {}),
@@ -394,7 +422,8 @@ export async function gatewayConfig(): Promise<GatewayConfig> {
     modelCatalog,
     thinking: config.thinking ?? DEFAULT_THINKING,
     signatureRewrites: effective,
-    zaiBaseUrl: config.zaiBaseUrl?.trim() ? config.zaiBaseUrl.trim() : ZAI_DEFAULT_BASE_URL,
+    zaiBaseUrl: normalizeBaseUrl(config.zaiBaseUrl, ZAI_DEFAULT_BASE_URL),
+    kiloBaseUrl: normalizeBaseUrl(config.kiloBaseUrl, KILO_DEFAULT_BASE_URL),
     ...(config.zaiApiKey ? { zaiApiKey: config.zaiApiKey } : {}),
     ...(config.rulesUrl !== undefined ? { rulesUrl: config.rulesUrl } : {}),
     ...(config.activeAccountId !== undefined ? { activeAccountId: config.activeAccountId } : {}),
@@ -413,7 +442,8 @@ function storedConfigShape(config: GatewayConfig): Record<string, unknown> {
     customSignatureRewrites: deriveCustomRewrites(config.signatureRewrites),
     remoteSignatureRewrites: Array.isArray(config.remoteSignatureRewrites) ? config.remoteSignatureRewrites : [],
     ...(config.zaiApiKey ? { zaiApiKey: config.zaiApiKey } : {}),
-    ...(config.zaiBaseUrl?.trim() && config.zaiBaseUrl.trim() !== ZAI_DEFAULT_BASE_URL ? { zaiBaseUrl: config.zaiBaseUrl.trim() } : {}),
+    ...(config.zaiBaseUrl?.trim() && config.zaiBaseUrl.trim() !== ZAI_DEFAULT_BASE_URL ? { zaiBaseUrl: config.zaiBaseUrl.trim().replace(/\/+$/, '') } : {}),
+    ...(config.kiloBaseUrl?.trim() && config.kiloBaseUrl.trim() !== KILO_DEFAULT_BASE_URL ? { kiloBaseUrl: config.kiloBaseUrl.trim().replace(/\/+$/, '') } : {}),
     ...(config.rulesUrl !== undefined ? { rulesUrl: config.rulesUrl } : {}),
     ...(config.activeAccountId !== undefined ? { activeAccountId: config.activeAccountId } : {}),
   }
@@ -444,8 +474,8 @@ export async function syncModelCatalog(): Promise<{ count: number; error?: strin
     byId.delete(remote.id)
   }
   for (const rest of byId.values()) {
-    // zai 条目（source 也是 remote）只归 zai 同步管，wb 同步不清理
-    if (rest.source !== 'remote' || rest.provider === 'zai') next.push(rest)
+    // zai/kilo 条目（source 也是 remote）只归各自同步管，wb 同步不清理
+    if (rest.source !== 'remote' || rest.provider === 'zai' || rest.provider === 'kilo') next.push(rest)
   }
   await saveGatewayConfig({ modelCatalog: next })
   return { count: next.length }
@@ -504,6 +534,47 @@ export async function disableZai(): Promise<{ removed: number }> {
   const catalog = config.modelCatalog ?? []
   const kept = catalog.filter((entry) => entry.provider !== 'zai')
   await saveGatewayConfig({ zaiApiKey: undefined, modelCatalog: kept })
+  return { removed: catalog.length - kept.length }
+}
+
+/**
+ * Kilo 免费池目录同步：GET {kiloBaseUrl}/models（零凭据，免费）→ isFree 过滤
+ * → kilo/ 前缀入目录。kilo 条目整体替换（保留 lastSeenAt），wb/zai 条目不动。
+ * 上游失败返回 error，调用方保留上次缓存（免费池拉取失败不该清空已有清单）。
+ */
+export async function syncKiloModels(): Promise<{ count: number; error?: string }> {
+  const config = await gatewayConfig()
+  const result = await fetchKiloCatalog(config.kiloBaseUrl ?? KILO_DEFAULT_BASE_URL)
+  if (result.error !== undefined) return { count: 0, error: result.error }
+  const existing = (config.modelCatalog ?? []).filter((entry) => entry.provider === 'kilo')
+  const lastSeen = new Map(existing.map((entry) => [entry.id, entry.lastSeenAt]))
+  const kiloNext = result.models.map((entry) => {
+    const seen = lastSeen.get(entry.id)
+    return seen ? { ...entry, lastSeenAt: seen } : entry
+  })
+  const next = [...(config.modelCatalog ?? []).filter((entry) => entry.provider !== 'kilo'), ...kiloNext]
+  await saveGatewayConfig({ modelCatalog: next })
+  return { count: kiloNext.length }
+}
+
+/**
+ * Kilo 目录每日自动同步（后台 24h 循环调用）：仅当车道开启——清单里存在 kilo
+ * 条目——时才拉取。「移除免费池模型」清空条目即视为关闭车道，自动同步不得
+ * 复活（否则构成「删除即复活」缺陷）；手动「拉取免费模型」不受此限，随时重新开启。
+ */
+export async function autoSyncKiloCatalog(): Promise<{ skipped: boolean } | { count: number; error?: string }> {
+  const config = await gatewayConfig()
+  const hasKilo = (config.modelCatalog ?? []).some((entry) => entry.provider === 'kilo')
+  if (!hasKilo) return { skipped: true }
+  return await syncKiloModels()
+}
+
+/** 移除全部 kilo 条目（wb/zai 条目原样；零凭据车道没有 Key 可清）。 */
+export async function disableKilo(): Promise<{ removed: number }> {
+  const config = await gatewayConfig()
+  const catalog = config.modelCatalog ?? []
+  const kept = catalog.filter((entry) => entry.provider !== 'kilo')
+  await saveGatewayConfig({ modelCatalog: kept })
   return { removed: catalog.length - kept.length }
 }
 
@@ -767,8 +838,8 @@ export function recentUsage(): UsageEntry[] {
 
 export interface UsageModelSummary {
   model: string
-  /** 上游归属：wb=WorkBuddy 积分，zai=智谱包月（无积分语义，消耗看 tokens） */
-  provider: 'wb' | 'zai'
+  /** 上游归属：wb=WorkBuddy 积分，zai=智谱包月（无积分语义），kilo=Kilo 免费池（无积分语义） */
+  provider: 'wb' | 'zai' | 'kilo'
   requests: number
   promptTokens: number
   completionTokens: number
@@ -787,12 +858,12 @@ export interface UsageModelSummary {
   estTodayCredit?: number
 }
 
-/** zai 包月小计：套餐计费无积分口径，只记次数与 tokens。 */
+/** zai 包月 / kilo 免费池小计：均无积分口径，只记次数与 tokens。 */
 export interface UsageZaiSummary {
   requests: number
   promptTokens: number
   completionTokens: number
-  /** 今日 tokens 按同款 wb 费率折算的估算合计（无可用费率时缺省） */
+  /** 今日 tokens 按同款 wb 费率折算的估算合计（无可用费率时缺省）；仅 zai 有语义 */
   estTodayCredit?: number
 }
 
@@ -802,10 +873,12 @@ export interface UsageSummary {
   errors: number
   promptTokens: number
   completionTokens: number
-  /** wb 积分合计；任一 wb 条目 credit 未知 → null（zai 条目不影响此口径） */
+  /** wb 积分合计；任一 wb 条目 credit 未知 → null（zai/kilo 条目不影响此口径） */
   credit: number | null
   /** zai 包月小计（0 请求时也返回，字段恒在） */
   zai: UsageZaiSummary
+  /** kilo 免费池小计（0 请求时也返回，字段恒在） */
+  kilo: UsageZaiSummary
   byModel: UsageModelSummary[]
 }
 
@@ -832,6 +905,7 @@ export function summarizeUsage(entries: UsageEntry[], now: number): UsageSummary
     requests: entries.length, ok: 0, errors: 0,
     promptTokens: 0, completionTokens: 0, credit: 0,
     zai: { requests: 0, promptTokens: 0, completionTokens: 0 },
+    kilo: { requests: 0, promptTokens: 0, completionTokens: 0 },
     byModel: [],
   }
   let creditKnown = true
@@ -843,11 +917,16 @@ export function summarizeUsage(entries: UsageEntry[], now: number): UsageSummary
       total.zai.promptTokens += entry.promptTokens
       total.zai.completionTokens += entry.completionTokens
     }
+    if (provider === 'kilo') {
+      total.kilo.requests += 1
+      total.kilo.promptTokens += entry.promptTokens
+      total.kilo.completionTokens += entry.completionTokens
+    }
     if (entry.ok) total.ok += 1
     else total.errors += 1
     total.promptTokens += entry.promptTokens
     total.completionTokens += entry.completionTokens
-    if (provider !== 'zai') {
+    if (provider === 'wb') {
       if (credit === null) creditKnown = false
       else total.credit = (total.credit ?? 0) + credit
     }
@@ -892,9 +971,10 @@ export function summarizeUsage(entries: UsageEntry[], now: number): UsageSummary
     zaiEstKnown = true
   }
   if (zaiEstKnown) total.zai.estTodayCredit = zaiEstToday
-  // wb 行在前（积分降序→次数降序），zai 包月行在后（次数降序）——积分语义不同不混排
+  // wb 行在前（积分降序→次数降序），zai/kilo 无积分语义行在后（次数降序）——不同语义不混排
+  const providerRank = { wb: 0, zai: 1, kilo: 2 } as const
   total.byModel = [...byModel.values()].sort((a, b) => {
-    if (a.provider !== b.provider) return a.provider === 'wb' ? -1 : 1
+    if (a.provider !== b.provider) return providerRank[a.provider] - providerRank[b.provider]
     if (a.provider === 'wb') return (b.credit ?? 0) - (a.credit ?? 0) || b.requests - a.requests
     return b.requests - a.requests
   })
@@ -1288,6 +1368,64 @@ export async function upstreamCall(account: WbAccount, body: Record<string, unkn
  * 有意不走 wb 链路的特有处置（签名改写/11128 兜底/401 刷新/账号并发槽）——
  * 那些全部针对 workbuddy 通道风控，对智谱端点既无意义也有害。
  */
+/** Kilo 429 退避序列：共享池软限流是高频瞬时事件，重试 2 次（2s/5s）后仍限流才如实透传。 */
+const KILO_429_RETRY_DELAYS_MS = [2_000, 5_000]
+
+/** 可中断退避：等待期间客户端断开立即返回 false（放弃重试）。 */
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve(false)
+      return
+    }
+    const onAbort = () => {
+      if (timer !== undefined) clearTimeout(timer)
+      resolve(false)
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve(true)
+    }, ms)
+    timer.unref?.()
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+async function kiloCall(config: GatewayConfig, body: Record<string, unknown>, signal?: AbortSignal): Promise<Response> {
+  // 与 zaiCall 同一套看门狗/重建 Response 约定；差异仅在零凭据（无 authorization）
+  // + 归因头（诚实标识插件身份，免费池不要求也不鼓励伪装）。
+  // 另有 429 退避重试：429 恒发生在首包前，重试无流式半途问题；等待期间客户端
+  // 断开立即放弃。TTFB 预算（120s）覆盖全部重试窗口。
+  const controller = new AbortController()
+  signal?.addEventListener('abort', () => controller.abort(signal.reason), { once: true })
+  const ttfbTimer = setTimeout(() => controller.abort(new Error('upstream ttfb timeout')), UPSTREAM_TTFB_MS)
+  ttfbTimer.unref?.()
+  const attempt = async (): Promise<Response> =>
+    await fetch(`${config.kiloBaseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: kiloTurnHeaders(),
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    })
+  try {
+    let response = await attempt()
+    for (let i = 0; response.status === 429 && i < KILO_429_RETRY_DELAYS_MS.length && !signal?.aborted; i++) {
+      if (!(await sleepAbortable(KILO_429_RETRY_DELAYS_MS[i]!, signal))) break
+      response = await attempt()
+    }
+    clearTimeout(ttfbTimer)
+    if (response.body) {
+      const watched = withIdleWatchdog(response.body, controller)
+      return new Response(watched, { status: response.status, statusText: response.statusText, headers: response.headers })
+    }
+    return response
+  } catch (error) {
+    clearTimeout(ttfbTimer)
+    if (controller.signal.aborted && !signal?.aborted) throw new Error('Kilo 上游无响应（连接/首包超时 120s）')
+    throw error
+  }
+}
+
 async function zaiCall(config: GatewayConfig, body: Record<string, unknown>, signal?: AbortSignal): Promise<Response> {
   const controller = new AbortController()
   signal?.addEventListener('abort', () => controller.abort(signal.reason), { once: true })
@@ -1461,12 +1599,15 @@ async function handleChatCompletions(req: IncomingMessage, res: ServerResponse, 
     res.end(JSON.stringify({ error: { message: 'invalid JSON body', type: 'invalid_request_error' } }))
     return
   }
-  // provider 分派：zai/ 前缀 → 智谱上游（无需 wb 账号），裸 id → wb 积分链路
+  // provider 分派：zai/ 前缀 → 智谱上游（需 Key），kilo/ 前缀 → Kilo 免费池（零凭据），裸 id → wb 积分链路
   const requestedModel = String(body['model'] ?? '')
-  const zaiRoute = isZaiModel(requestedModel)
+  const kiloRoute = isKiloModel(requestedModel)
+  const zaiRoute = !kiloRoute && isZaiModel(requestedModel)
   let active: WbAccount | undefined
   let acctName: string
-  if (zaiRoute) {
+  if (kiloRoute) {
+    acctName = 'kilo' // 免费池零凭据：无需账号也无需 Key
+  } else if (zaiRoute) {
     if (!config.zaiApiKey) {
       tallyUsage('zai', requestedModel, undefined, false, '未配置 Zai API Key', 'invalid_request_error')
       res.writeHead(400, { 'content-type': 'application/json' })
@@ -1490,7 +1631,7 @@ async function handleChatCompletions(req: IncomingMessage, res: ServerResponse, 
   // max_completion_tokens) and our own internal flags must never leak — the
   // upstream channel verifier (11128) flags non-standard field combinations.
   const forwarded: Record<string, unknown> = {
-    model: zaiRoute ? zaiUpstreamId(requestedModel) : body['model'],
+    model: kiloRoute ? kiloUpstreamId(requestedModel) : zaiRoute ? zaiUpstreamId(requestedModel) : body['model'],
     messages: body['messages'],
     stream: true, // upstream rejects non-stream
     ...(Array.isArray(body['tools']) ? { tools: body['tools'] } : {}),
@@ -1504,6 +1645,12 @@ async function handleChatCompletions(req: IncomingMessage, res: ServerResponse, 
         ? { max_tokens: body['max_completion_tokens'] }
         : {}),
   }
+  if (kiloRoute) {
+    // Kilo 思考控制：客户端 reasoning_effort / reasoning:{effort}（若有）+ 全局思考
+    // 偏好 → OpenRouter 风格 reasoning 对象；不可关思考的模型关闭意图统一降为最低档（绝不发必败请求）。
+    const wantedEffort = body['reasoning_effort'] ?? (body['reasoning'] && typeof body['reasoning'] === 'object' ? (body['reasoning'] as Record<string, unknown>)['effort'] : undefined)
+    forwarded['reasoning'] = kiloReasoningPatch(kiloUpstreamId(requestedModel), wantedEffort, suppressReasoning)['reasoning']
+  }
   body = forwarded
   const model = requestedModel
   // 客户端断开即中止上游（实测中断不扣费，见 2026-10-13 计费实验）
@@ -1513,7 +1660,11 @@ async function handleChatCompletions(req: IncomingMessage, res: ServerResponse, 
   })
   let response: Response
   try {
-    response = zaiRoute ? await zaiCall(config, body, controller.signal) : await upstreamCall(active!, body, controller.signal)
+    response = kiloRoute
+      ? await kiloCall(config, body, controller.signal)
+      : zaiRoute
+        ? await zaiCall(config, body, controller.signal)
+        : await upstreamCall(active!, body, controller.signal)
   } catch (error) {
     if (controller.signal.aborted) {
       tallyUsage(acctName, model, undefined, false, 'client_aborted', 'client_aborted')
@@ -1522,15 +1673,41 @@ async function handleChatCompletions(req: IncomingMessage, res: ServerResponse, 
     throw error
   }
   if (!response.ok && !response.headers.get('content-type')?.includes('text/event-stream')) {
-    const errorText = (await response.text().catch(() => '')) || String(response.status)
+    const rawError = (await response.text().catch(() => '')) || String(response.status)
+    // Kilo 错误信封整形（PAID_MODEL_AUTH_REQUIRED/审核拦截/metadata.raw 内嵌 JSON → 可读消息）
+    const errorText = kiloRoute ? normalizeKiloErrorBody(rawError) : rawError
     const mapped = mapUpstreamError(response.status, errorText, response.headers.get('retry-after'))
-    tallyUsage(acctName, model, undefined, false, errorText.slice(0, 200), mapped.type)
+    // kilo 429 在退避重试耗尽后才走到这里：台账单独标记，池子限流频率在 usage 里可查
+    const kiloLimited = kiloRoute && response.status === 429
+    tallyUsage(acctName, model, undefined, false,
+      kiloLimited ? `Kilo 池限流中（退避重试后仍 429）| ${errorText.slice(0, 140)}` : errorText.slice(0, 200),
+      kiloLimited ? 'kilo_rate_limited' : mapped.type)
     res.writeHead(response.status, {
       'content-type': 'application/json; charset=utf-8',
       ...(mapped.retryAfterSec !== undefined ? { 'retry-after': String(mapped.retryAfterSec) } : {}),
     })
     res.end(JSON.stringify({ error: { message: mapped.message, type: mapped.type } }))
     return
+  }
+  if (kiloRoute && response.ok && response.headers.get('content-type')?.includes('application/json')) {
+    // Kilo 网关对 stream 请求可能回「200 + 单个 JSON 文档」而非 SSE（参考实现同款防御）：
+    // 折叠为单帧 SSE 接回既有管线，流式/非流式/翻译三条下游路径无需各自处理
+    const doc = (await response.json().catch(() => undefined)) as Record<string, unknown> | undefined
+    const message = (doc?.choices as Record<string, unknown>[] | undefined)?.[0]?.message as Record<string, unknown> | undefined
+    const delta: Record<string, unknown> = { role: 'assistant' }
+    if (message?.content !== undefined) delta['content'] = message['content']
+    if (message !== undefined && 'reasoning_content' in message) delta['reasoning_content'] = message['reasoning_content']
+    else if (message !== undefined && 'reasoning' in message) delta['reasoning_content'] = message['reasoning']
+    if (Array.isArray(message?.tool_calls) && (message!.tool_calls as unknown[]).length > 0) {
+      delta['tool_calls'] = (message!.tool_calls as Record<string, unknown>[]).map((call, index) => ({ index, ...call }))
+    }
+    const finish = (doc?.choices as Record<string, unknown>[] | undefined)?.[0]?.finish_reason ?? 'stop'
+    const frames = [
+      `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: finish }], ...(doc?.usage ? { usage: doc.usage } : {}) })}`,
+      'data: [DONE]',
+      '',
+    ].join('\n\n')
+    response = new Response(frames, { status: 200, headers: { 'content-type': 'text/event-stream' } })
   }
   if (!response.body) {
     res.writeHead(502, { 'content-type': 'application/json' })
@@ -1548,7 +1725,7 @@ async function handleChatCompletions(req: IncomingMessage, res: ServerResponse, 
       if (done) break
       sse += decoder.decode(value, { stream: true })
     }
-    const chunksIn = parseUpstreamSse(sse)
+    const chunksIn = parseUpstreamSse(sse).map((c) => (kiloRoute ? (normalizeKiloChunk(c) as UpstreamChunk) : c))
     let content = ''
     let reasoning = ''
     let finish = 'stop'
@@ -1628,7 +1805,9 @@ async function handleChatCompletions(req: IncomingMessage, res: ServerResponse, 
     let outbound = event
     if (dataLine && !dataLine.includes('[DONE]')) {
       try {
-        const parsed = JSON.parse(dataLine.slice(5)) as UpstreamChunk
+        // kilo 方言（delta.reasoning）→ reasoning_content 预映射：不映射则全局思考
+        // 开关失效、按 reasoning_content 解析的客户端在流式下丢失思考、空响应回填失效
+        let parsed = (kiloRoute ? normalizeKiloChunk(JSON.parse(dataLine.slice(5))) : JSON.parse(dataLine.slice(5))) as UpstreamChunk
         if (parsed.usage) streamUsage = parsed.usage // usage 随最后一个 chunk 到达，留作收尾记账
         const delta = parsed.choices?.[0]?.delta
         if (delta?.tool_calls && delta.tool_calls.length > 0) hasToolCalls = true
@@ -1863,12 +2042,15 @@ async function handleAnthropicMessages(req: IncomingMessage, res: ServerResponse
     res.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'invalid JSON body' } }))
     return
   }
-  // provider 分派（与 OpenAI 路径同语义）：zai/ 前缀 → 智谱上游，无需 wb 账号
+  // provider 分派（与 OpenAI 路径同语义）：zai/ 前缀 → 智谱上游（需 Key），kilo/ → 免费池（零凭据）
   const model = String(anthropic.model ?? '')
-  const zaiRoute = isZaiModel(model)
+  const kiloRoute = isKiloModel(model)
+  const zaiRoute = !kiloRoute && isZaiModel(model)
   let active: WbAccount | undefined
   let acctName: string
-  if (zaiRoute) {
+  if (kiloRoute) {
+    acctName = 'kilo' // 免费池零凭据
+  } else if (zaiRoute) {
     if (!config.zaiApiKey) {
       tallyUsage('zai', model, undefined, false, '未配置 Zai API Key', 'invalid_request_error')
       res.writeHead(400, { 'content-type': 'application/json' })
@@ -1888,6 +2070,15 @@ async function handleAnthropicMessages(req: IncomingMessage, res: ServerResponse
   }
   const openaiBody = anthropicToOpenAi(anthropic)
   openaiBody['stream'] = true
+  if (kiloRoute) {
+    openaiBody['model'] = kiloUpstreamId(model)
+    // messages 路径只支持全局思考开关（anthropicToOpenAi 不产出 reasoning_effort，
+    // budget_tokens → 档位映射留待后续）；wanted 恒为 undefined → 全局 off / 默认 high
+    const wanted = openaiBody['reasoning_effort']
+    delete openaiBody['reasoning_effort']
+    delete openaiBody['reasoning']
+    openaiBody['reasoning'] = kiloReasoningPatch(kiloUpstreamId(model), wanted, suppressReasoning)['reasoning']
+  }
   if (zaiRoute) openaiBody['model'] = zaiUpstreamId(model)
   // 客户端断开即中止上游（实测中断不扣费，见 2026-10-13 计费实验）
   const controller = new AbortController()
@@ -1896,7 +2087,11 @@ async function handleAnthropicMessages(req: IncomingMessage, res: ServerResponse
   })
   let response: Response
   try {
-    response = zaiRoute ? await zaiCall(config, openaiBody, controller.signal) : await upstreamCall(active!, openaiBody, controller.signal)
+    response = kiloRoute
+      ? await kiloCall(config, openaiBody, controller.signal)
+      : zaiRoute
+        ? await zaiCall(config, openaiBody, controller.signal)
+        : await upstreamCall(active!, openaiBody, controller.signal)
   } catch (error) {
     if (controller.signal.aborted) {
       tallyUsage(acctName, model, undefined, false, 'client_aborted', 'client_aborted')
@@ -1905,15 +2100,35 @@ async function handleAnthropicMessages(req: IncomingMessage, res: ServerResponse
     throw error
   }
   if (!response.ok && !response.headers.get('content-type')?.includes('text/event-stream')) {
-    const errorText = (await response.text().catch(() => '')) || String(response.status)
+    const rawError = (await response.text().catch(() => '')) || String(response.status)
+    const errorText = kiloRoute ? normalizeKiloErrorBody(rawError) : rawError
     const mapped = mapUpstreamError(response.status, errorText, response.headers.get('retry-after'))
-    tallyUsage(acctName, model, undefined, false, errorText.slice(0, 200), mapped.type)
+    const kiloLimited = kiloRoute && response.status === 429
+    tallyUsage(acctName, model, undefined, false,
+      kiloLimited ? `Kilo 池限流中（退避重试后仍 429）| ${errorText.slice(0, 140)}` : errorText.slice(0, 200),
+      kiloLimited ? 'kilo_rate_limited' : mapped.type)
     res.writeHead(response.status, {
       'content-type': 'application/json; charset=utf-8',
       ...(mapped.retryAfterSec !== undefined ? { 'retry-after': String(mapped.retryAfterSec) } : {}),
     })
     res.end(JSON.stringify({ type: 'error', error: { type: mapped.type, message: mapped.message } }))
     return
+  }
+  if (kiloRoute && response.ok && response.headers.get('content-type')?.includes('application/json')) {
+    // Kilo 网关 200+JSON 文档形态：折叠为单帧 SSE，翻译/聚合管线原样工作
+    const doc = (await response.json().catch(() => undefined)) as Record<string, unknown> | undefined
+    const message = (doc?.choices as Record<string, unknown>[] | undefined)?.[0]?.message as Record<string, unknown> | undefined
+    const delta: Record<string, unknown> = { role: 'assistant' }
+    if (message?.content !== undefined) delta['content'] = message['content']
+    if (message !== undefined && 'reasoning_content' in message) delta['reasoning_content'] = message['reasoning_content']
+    else if (message !== undefined && 'reasoning' in message) delta['reasoning_content'] = message['reasoning']
+    const finish = (doc?.choices as Record<string, unknown>[] | undefined)?.[0]?.finish_reason ?? 'stop'
+    const frames = [
+      `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: finish }], ...(doc?.usage ? { usage: doc.usage } : {}) })}`,
+      'data: [DONE]',
+      '',
+    ].join('\n\n')
+    response = new Response(frames, { status: 200, headers: { 'content-type': 'text/event-stream' } })
   }
   if (!response.body) {
     res.writeHead(502, { 'content-type': 'application/json' })
@@ -1942,7 +2157,9 @@ async function handleAnthropicMessages(req: IncomingMessage, res: ServerResponse
       const dataLine = event.split('\n').find((l) => l.startsWith('data:'))
       if (!dataLine || dataLine.includes('[DONE]')) return
       try {
-        for (const out of translator.push(JSON.parse(dataLine.slice(5)) as UpstreamChunk)) emit(out)
+        // kilo 的 delta.reasoning → reasoning_content 预映射，翻译器只认后者
+        const chunk = kiloRoute ? normalizeKiloChunk(JSON.parse(dataLine.slice(5))) : (JSON.parse(dataLine.slice(5)) as UpstreamChunk)
+        for (const out of translator.push(chunk as UpstreamChunk)) emit(out)
       } catch {}
     }
     try {
@@ -1972,7 +2189,8 @@ async function handleAnthropicMessages(req: IncomingMessage, res: ServerResponse
   }
 
   const upstreamText = await response.text()
-  const chunksIn = parseUpstreamSse(upstreamText)
+  // kilo 的 delta.reasoning → reasoning_content 预映射（聚合层只认后者）
+  const chunksIn = parseUpstreamSse(upstreamText).map((c) => (kiloRoute ? (normalizeKiloChunk(c) as UpstreamChunk) : c))
 
   // fold upstream chunks into anthropic content blocks + usage
   let text = ''

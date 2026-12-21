@@ -25,12 +25,13 @@ import {
 } from './app.ts'
 import { accountMeta, getStr } from './core/account.ts'
 import { defaultCheckinConfig } from './core/checkin.ts'
+import { KILO_DEFAULT_BASE_URL, deriveKiloFirstPick, kiloModelHint, kiloUpstreamId, probeKiloPool } from './core/kilo.ts'
 import { currentAccounts, loadAccounts, readConfig, readList, writeConfig, dataFile } from './store.ts'
 
 // Bundled by esbuild (build.mjs define); in tsx dev mode falls back to reading the file.
 declare const __UI_HTML__: string | undefined
 declare const __APP_VERSION__: string | undefined
-import { activeGatewayAccount, disableZai, fetchZaiQuota, gatewayConfig, handleGateway, maskSecret, probeModel, recentUsage, refreshRemoteRules, saveGatewayConfig, syncModelCatalog, syncZaiModels, usageSummary, type ModelInfo, type ZaiQuota } from './gateway.ts'
+import { activeGatewayAccount, disableKilo, disableZai, fetchZaiQuota, gatewayConfig, handleGateway, maskSecret, probeModel, recentUsage, refreshRemoteRules, saveGatewayConfig, syncKiloModels, syncModelCatalog, syncZaiModels, usageSummary, type ModelInfo, type ZaiQuota } from './gateway.ts'
 import { startBackgroundLoops } from './loops.ts'
 
 const startedAt = Date.now()
@@ -174,6 +175,17 @@ export async function handle(req: IncomingMessage, res: ServerResponse): Promise
       await loadAccounts()
       return replyJson(res, 200, {
         ...config,
+        // kilo 条目附备注与首选标记：首选由 deriveKiloFirstPick 从当前清单推导（随每次拉取自动更新），
+        // 静态 hint 只提供抽奖排除与缺陷标注
+        modelCatalog: (() => {
+          const catalog = config.modelCatalog ?? []
+          const preferredId = deriveKiloFirstPick(catalog.filter((entry) => entry.provider === 'kilo'))?.id ?? ''
+          return catalog.map((entry) => {
+            if (entry.provider !== 'kilo') return entry
+            const hint = kiloModelHint(entry.id)
+            return { ...entry, hint: { pick: entry.id === preferredId ? 'first' as const : hint.pick, note: hint.note } }
+          })
+        })(),
         // 完整 Key 永不下发控制面：只给脱敏回显与存在标志
         zaiApiKey: undefined,
         zaiApiKeyMasked: maskSecret(config.zaiApiKey),
@@ -198,7 +210,7 @@ export async function handle(req: IncomingMessage, res: ServerResponse): Promise
         patch['modelCatalog'] = (body['models'] as unknown[])
           .map((id) => String(id).trim())
           .filter((id: string) => id !== '')
-          .map((id: string) => meta.get(id) ?? ({ id, source: 'manual', provider: id.startsWith('zai/') ? 'zai' : 'wb' } satisfies ModelInfo))
+          .map((id: string) => meta.get(id) ?? ({ id, source: 'manual', provider: id.startsWith('zai/') ? 'zai' : id.startsWith('kilo/') ? 'kilo' : 'wb' } satisfies ModelInfo))
       }
       if (body['thinking'] === 'default' || body['thinking'] === 'disabled') patch['thinking'] = body['thinking']
       // zai Key：字符串即保存（trim 非空才落盘），null/空串即清除；不回显
@@ -207,6 +219,7 @@ export async function handle(req: IncomingMessage, res: ServerResponse): Promise
         patch['zaiApiKey'] = key === '' ? undefined : key
       }
       if (typeof body['zaiBaseUrl'] === 'string') patch['zaiBaseUrl'] = body['zaiBaseUrl'].trim()
+      if (typeof body['kiloBaseUrl'] === 'string') patch['kiloBaseUrl'] = body['kiloBaseUrl'].trim()
       if (typeof body['rulesUrl'] === 'string') patch['rulesUrl'] = body['rulesUrl'].trim()
       if (Array.isArray(body['signatureRewrites'])) {
         const rewrites = body['signatureRewrites']
@@ -233,6 +246,22 @@ export async function handle(req: IncomingMessage, res: ServerResponse): Promise
     if (route === '/gateway/zai/disable' && method === 'POST') {
       return replyJson(res, 200, await disableZai())
     }
+    if (route === '/gateway/kilo/models/sync' && method === 'POST') {
+      // 免费池零凭据：同步即拉 isFree 清单整体替换 kilo 条目
+      const result = await syncKiloModels()
+      return replyJson(res, result.error !== undefined ? 503 : 200, result)
+    }
+    if (route === '/gateway/kilo/disable' && method === 'POST') {
+      return replyJson(res, 200, await disableKilo())
+    }
+    if (route === '/gateway/kilo/status' && method === 'GET') {
+      // 免费池健康探测：取目录第一个 kilo 条目发 1-token 真实请求（零凭据零成本）
+      const config = await gatewayConfig()
+      const entry = (config.modelCatalog ?? []).find((entry) => entry.provider === 'kilo')
+      if (!entry) return replyJson(res, 400, { error: '清单里没有 kilo 免费模型，请先「拉取免费模型」' })
+      const probe = await probeKiloPool(config.kiloBaseUrl ?? KILO_DEFAULT_BASE_URL, kiloUpstreamId(entry.id))
+      return replyJson(res, 200, { ...probe, model: entry.id, checkedAt: Date.now() })
+    }
     if (route === '/gateway/zai/quota' && method === 'GET') {
       // 套餐额度查询：上游打点不必每次都发，30s 内存缓存；缓存只在成功时更新
       const config = await gatewayConfig()
@@ -250,7 +279,9 @@ export async function handle(req: IncomingMessage, res: ServerResponse): Promise
       const active = await activeGatewayAccount()
       if (!active.account) return replyJson(res, 503, { error: active.error })
       const config = await gatewayConfig()
-      const candidates = [...new Set((config.modelCatalog ?? []).map((entry) => entry.id))]
+      // 只探测 wb 条目：kilo/zai 走各自上游，wb 探测对它们必然 400 误判「不存在」并整批清除
+      const candidates = [...new Set((config.modelCatalog ?? []).filter((entry) => entry.provider === 'wb' || entry.provider === undefined).map((entry) => entry.id))]
+      const skippedNonWb = (config.modelCatalog ?? []).length - candidates.length
       const report: { id: string; available: boolean; note?: string }[] = []
       const kept: ModelInfo[] = []
       for (const candidate of candidates) {
@@ -263,7 +294,7 @@ export async function handle(req: IncomingMessage, res: ServerResponse): Promise
         }
       }
       await saveGatewayConfig({ modelCatalog: kept })
-      return replyJson(res, 200, { models: kept.map((entry) => entry.id), report })
+      return replyJson(res, 200, { models: kept.map((entry) => entry.id), report, skippedNonWb })
     }
     if (route === '/gateway/key/rotate' && method === 'POST') {
       const saved = await saveGatewayConfig({ virtualKey: `wb-${crypto.randomUUID().replace(/-/g, '')}` })

@@ -6,7 +6,7 @@
  * previously ran NO loops because registration lived only in the dev entry.
  */
 import { checkinCycle, growthCycle, keepaliveDaily, pushLog, travelCycle } from './app.ts'
-import { refreshRemoteRules, syncModelCatalog } from './gateway.ts'
+import { autoSyncKiloCatalog, refreshRemoteRules, syncModelCatalog } from './gateway.ts'
 
 function guard(label: string, run: () => Promise<unknown>): void {
   run().catch((error: unknown) => {
@@ -15,7 +15,7 @@ function guard(label: string, run: () => Promise<unknown>): void {
 }
 
 export function startBackgroundLoops(): void {
-  pushLog('info', '后台循环已注册：签到(1m) / 旅行派发(30m) / 旅行领取(15m) / 成长任务(1h) / 保活(6h) / 远程规则+模型目录(24h)')
+  pushLog('info', '后台循环已注册：签到(1m) / 旅行派发(30m) / 旅行领取(15m) / 成长任务(1h) / 保活(6h) / 远程规则+模型目录+kilo目录(24h)')
   setInterval(() => guard('签到', () => checkinCycle()), 60_000)
   setInterval(() => guard('旅行派发', () => travelCycle('dispatch')), 30 * 60_000)
   setInterval(() => guard('旅行领取', () => travelCycle('claim')), 15 * 60_000)
@@ -25,4 +25,6 @@ export function startBackgroundLoops(): void {
   // 远程签名规则 + 官方模型目录每日同步（均免费）；未配置 rulesUrl 时规则内部静默跳过
   setInterval(() => guard('远程规则', () => refreshRemoteRules()), 24 * 3_600_000)
   setInterval(() => guard('模型目录', () => syncModelCatalog()), 24 * 3_600_000)
+  // kilo 免费池目录每日自动同步（车道关闭——清单无 kilo 条目——时内部跳过，不复活）
+  setInterval(() => guard('kilo 目录', () => autoSyncKiloCatalog()), 24 * 3_600_000)
 }

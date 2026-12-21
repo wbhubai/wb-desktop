@@ -182,3 +182,147 @@ describe('chat completions streaming fallback', () => {
     ])
   })
 })
+
+describe('kilo 429 backoff retry', () => {
+  const SSE_OK = 'data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}\n\ndata: [DONE]\n\n'
+
+  /** 起一个只挂 handleGateway 的回环服务 + kilo 模型目录，返回请求函数；fake timers 下用推进循环等退避 */
+  async function startKiloGateway(fetchImpl: () => Promise<Response>) {
+    const store = path.join(home, '.wb-hub')
+    await mkdir(store, { recursive: true })
+    await writeFile(path.join(store, 'accounts.json'), JSON.stringify([account]))
+    await writeFile(path.join(store, 'gateway.json'), JSON.stringify({
+      virtualKey: 'test-key',
+      models: ['kilo/z-ai/glm-5.3:free'],
+      thinking: 'default',
+      activeAccountId: account.id,
+    }))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    vi.stubGlobal('fetch', (async () => fetchImpl()) as typeof fetch)
+    const { handleGateway } = await importGateway()
+    const server = createServer((req, res) => {
+      void handleGateway(req, res, new URL(req.url ?? '/', 'http://127.0.0.1')).catch((error) => {
+        res.writeHead(500, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ error: String(error) }))
+      })
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const port = (server.address() as AddressInfo).port
+    const chat = (): Promise<{ status: number; body: string }> => new Promise((resolve, reject) => {
+      const req = request({
+        host: '127.0.0.1', port, path: '/v1/chat/completions', method: 'POST', agent: false,
+        headers: { 'content-type': 'application/json', authorization: 'Bearer test-key' },
+      }, (res) => {
+        const chunks: Buffer[] = []
+        res.on('data', (chunk) => chunks.push(Buffer.from(chunk)))
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }))
+      })
+      req.on('error', reject)
+      req.end(JSON.stringify({ model: 'kilo/z-ai/glm-5.3:free', stream: true, messages: [{ role: 'user', content: 'hi' }] }))
+    })
+    return {
+      chat,
+      /**
+       * fake timers 冻结了真实 setTimeout：一边小步推进虚拟时钟（触发退避 sleep），
+       * 一边用 setImmediate 让真实回环 IO 前进（请求到达 handler、响应写回）——
+       * 只推时钟不让 IO 会把调度在未来的 sleep 永远留在队列里。
+       */
+      async settle(pending: Promise<{ status: number; body: string }>) {
+        let settled = false
+        const tracked = pending.then(
+          (r) => { settled = true; return r },
+          (e) => { settled = true; throw e },
+        )
+        for (let i = 0; i < 200 && !settled; i++) {
+          await vi.advanceTimersByTimeAsync(200)
+          await new Promise((resolve) => setImmediate(resolve))
+        }
+        return await tracked
+      },
+      async close() {
+        await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()))
+        vi.clearAllTimers()
+        vi.useRealTimers()
+      },
+    }
+  }
+
+  it('429 退避重试后成功（两次限流 → 第三次 200，共 3 次上游调用）', async () => {
+    let upstreamCalls = 0
+    const gw = await startKiloGateway(async () => {
+      upstreamCalls++
+      if (upstreamCalls <= 2) return new Response('{"error":{"code":"rate_limited","message":"slow down"}}', { status: 429, headers: { 'content-type': 'application/json' } })
+      return new Response(SSE_OK, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    })
+    try {
+      const result = await gw.settle(gw.chat())
+      expect(result.status).toBe(200)
+      expect(upstreamCalls).toBe(3)
+      expect(result.body).toContain('"content":"hi"')
+    } finally {
+      await gw.close()
+    }
+  })
+
+  it('429 重试耗尽后如实透传 rate_limit_error，台账记 kilo_rate_limited', async () => {
+    let upstreamCalls = 0
+    const gw = await startKiloGateway(async () => {
+      upstreamCalls++
+      return new Response('{"error":{"code":"rate_limited","message":"slow down"}}', { status: 429, headers: { 'content-type': 'application/json' } })
+    })
+    const store = path.join(home, '.wb-hub')
+    try {
+      const result = await gw.settle(gw.chat())
+      expect(result.status).toBe(429)
+      expect(upstreamCalls).toBe(3)
+      const parsed = JSON.parse(result.body) as { error: { type: string; message: string } }
+      expect(parsed.error.type).toBe('rate_limit_error')
+      expect(parsed.error.message).toContain('slow down')
+      await vi.waitFor(async () => {
+        const usage = await readFile(path.join(store, 'gateway-usage.json'), 'utf8')
+        expect(usage).toContain('kilo_rate_limited')
+        expect(usage).toContain('Kilo 池限流中')
+      })
+    } finally {
+      await gw.close()
+    }
+  })
+})
+
+describe('kilo catalog daily auto-sync', () => {
+  async function writeGatewayConfig(modelCatalog: Array<Record<string, unknown>>): Promise<void> {
+    const store = path.join(home, '.wb-hub')
+    await mkdir(store, { recursive: true })
+    // 存储形状必须带 models（旧版 id 列表字段）——gatewayConfig 以它判定「已有配置」
+    await writeFile(path.join(store, 'gateway.json'), JSON.stringify({
+      virtualKey: 'test-key',
+      models: modelCatalog.map((m) => m.id),
+      modelCatalog,
+    }))
+  }
+
+  it('清单无 kilo 条目 → 跳过且不打上游（移除全部 kilo 即关闭车道，自动同步不复活）', async () => {
+    await writeGatewayConfig([{ id: 'glm-5.3-flash', source: 'builtin', provider: 'wb' }])
+    let fetchCalls = 0
+    vi.stubGlobal('fetch', (async () => { fetchCalls++; return new Response('{"data":[]}', { status: 200 }) }) as typeof fetch)
+    const { autoSyncKiloCatalog } = await importGateway()
+    const result = await autoSyncKiloCatalog()
+    expect(result).toEqual({ skipped: true })
+    expect(fetchCalls).toBe(0)
+  })
+
+  it('有 kilo 条目 → 正常同步：kilos 整体替换、wb 条目不动', async () => {
+    await writeGatewayConfig([
+      { id: 'glm-5.3-flash', source: 'builtin', provider: 'wb' },
+      { id: 'kilo/old-model:free', name: 'old', contextWindow: 1000, images: false, toolCall: false, tags: ['免费'], source: 'remote', provider: 'kilo' },
+    ])
+    vi.stubGlobal('fetch', (async () => new Response(JSON.stringify({ data: [{ id: 'z-ai/glm-5.3:free', name: 'GLM', isFree: true }] }), { status: 200 })) as typeof fetch)
+    const { autoSyncKiloCatalog, gatewayConfig } = await importGateway()
+    const result = await autoSyncKiloCatalog()
+    expect('count' in result && result.count).toBe(1)
+    const ids = (await gatewayConfig()).modelCatalog?.map((m) => m.id) ?? []
+    expect(ids).toContain('glm-5.3-flash')
+    expect(ids).toContain('kilo/z-ai/glm-5.3:free')
+    expect(ids).not.toContain('kilo/old-model:free')
+  })
+})

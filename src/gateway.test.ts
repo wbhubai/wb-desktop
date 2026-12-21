@@ -805,3 +805,30 @@ describe('thinking 默认值', () => {
     expect(DEFAULT_THINKING).toBe('disabled')
   })
 })
+
+describe('kilo provider routing', () => {
+  it('providerFor: kilo/ 前缀识别为 kilo 渠道', () => {
+    expect(providerFor('kilo/z-ai/glm-5.3:free')).toBe('kilo')
+    expect(providerFor('zai/glm-5.3')).toBe('zai')
+    expect(providerFor('glm-5.3')).toBe('wb')
+  })
+
+  it('summarizeUsage: kilo 条目独立小计、不污染 wb 积分口径（免费池 credit=null 不触发「含未知」）', () => {
+    const now = Date.now()
+    const entries: UsageEntry[] = [
+      { ts: now, account: 'kilo', model: 'kilo/z-ai/glm-5.3:free', promptTokens: 100, completionTokens: 50, credit: null, ok: true },
+      { ts: now, account: 'kilo', model: 'kilo/openrouter/free', promptTokens: 30, completionTokens: 20, credit: null, ok: true },
+      { ts: now, account: 'a@x', model: 'glm-5.3', promptTokens: 10, completionTokens: 5, credit: 0.01, ok: true },
+    ]
+    const s = summarizeUsage(entries, now)
+    expect(s.kilo.requests).toBe(2)
+    expect(s.kilo.promptTokens).toBe(130)
+    expect(s.credit).toBe(0.01)
+    expect(s.credit).not.toBeNull()
+    const kiloRow = s.byModel.find((m) => m.provider === 'kilo')
+    expect(kiloRow?.requests).toBe(1)
+    // wb 行在最前，kilo/zai 无积分语义行按次数在后
+    expect(s.byModel[0].provider).toBe('wb')
+    expect(s.byModel.every((m, i) => i === 0 || m.provider !== 'wb' || s.byModel[i - 1].provider === 'wb')).toBe(true)
+  })
+})
