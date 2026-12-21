@@ -14,7 +14,7 @@ A local account manager & AI model gateway for WorkBuddy / CodeBuddy, shipped as
 |---|---|
 | 🔑 **多账号管理** | WorkBuddy / CodeBuddy 双档位账号扫码登录、一键切换官方客户端登录态、Token 每 6 小时自动保活 |
 | ✅ **自动化** | 每日自动签到（可设时间窗错峰）、猫猫旅行自动派猫/领取、成长任务——不用再每天手动打卡 |
-| 🌉 **积分 → AI 网关** | 把账号积分变成 **OpenAI / Anthropic 兼容的本地 API**，ZCode、Claude Code 等工具填两个环境变量即可直接调用，积分计量与官方 App 完全一致；可选 **Kilo 免费池**备胎车道（零凭据零积分，一键拉取公共免费模型） |
+| 🌉 **积分 → AI 网关** | 账号积分变成 **OpenAI / Anthropic 兼容的本地 API**——ZCode、Claude Code 填上地址和 Key 就能用，扣费与官方 App 一致<br>可选 **Kilo 免费池**备胎：零凭据、零积分，一键拉取公共免费模型 |
 | 📦 **单文件常驻** | 免安装、双击即用；关闭窗口缩到托盘，签到 / 保活 / 网关在后台持续运行 |
 
 ![主界面：账号库与自动签到](docs/screenshots/main.png)
