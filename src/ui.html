@@ -66,6 +66,7 @@
   .tag.ok { background:#173527; color:var(--ok); border-color:#1f4a34; }
   .tag.err { background:#3a1d1a; color:var(--err); border-color:#54261f; }
   .tag.warn { background:#3a2f16; color:var(--warn); border-color:#54441d; }
+  .tag.kilo { background:#0f2733; color:#4cc3e0; border-color:#1d4552; }
   /* 详情区随内容展开、长行折行：原先 max-height+overflow 会在页面滚动条之外再套一层滚动条 */
   pre { background:var(--inset); border:1px solid var(--line); border-radius:var(--r-md); padding:10px; font-size:12px; white-space:pre-wrap; overflow-wrap:anywhere; }
   .kpis { display:flex; gap:12px; flex-wrap:wrap; }
@@ -176,6 +177,7 @@
       <div class="subtabs">
         <button class="subtab" data-act="aup-tab" data-key="wb" id="aupTabWb">WorkBuddy · 积分计费</button>
         <button class="subtab" data-act="aup-tab" data-key="zai" id="aupTabZai">Zai Coding · 包月</button>
+        <button class="subtab" data-act="aup-tab" data-key="kilo" id="aupTabKilo">Kilo · 免费池</button>
       </div>
       <div id="aupWb" style="margin-top:var(--sp-4)">
         <div class="row">
@@ -220,6 +222,17 @@
           模型以 <code>zai/</code> 前缀出现在「网关代理」的模型清单；调用时 model 填 <code>zai/&lt;模型id&gt;</code>，不计 wb 积分、按智谱套餐计。客户端无需改 baseURL 与虚拟 Key。
         </p>
       </div>
+      <div id="aupKilo" style="margin-top:var(--sp-4); display:none">
+        <div class="row" style="margin-top:var(--sp-3)">
+          <button class="ghost" data-act="gw-kilo-sync">拉取免费模型</button>
+          <button class="ghost" data-act="gw-kilo-disable">移除免费池模型</button>
+          <span class="muted wbstate" data-state="gwkilo" style="min-height:18px"></span>
+        </div>
+        <div id="gwKiloModels" style="margin-top:var(--sp-2)"></div>
+        <p class="muted" style="margin-top:var(--sp-2)">
+          Kilo 免费池零凭据直连（无 Key、无账号），模型以 <code>kilo/</code> 前缀出现在「网关代理」的模型清单，不计 wb 积分。⚠️ 上游声明 <b>prompt 可能被记录用于改进服务</b>——免费池只适合非敏感内容；额度按出口 IP 计，上游可能限流或调整池子。
+        </p>
+      </div>
     </div>
 
     <div class="card" id="card-proxy"><h3>网关代理</h3>
@@ -234,6 +247,7 @@
         <div class="subtabs">
           <button class="subtab" data-act="model-tab" data-key="wb" id="modelTabWb">WorkBuddy · 积分计费</button>
           <button class="subtab" data-act="model-tab" data-key="zai" id="modelTabZai">Zai Coding · 包月</button>
+          <button class="subtab" data-act="model-tab" data-key="kilo" id="modelTabKilo">Kilo · 免费池</button>
         </div>
         <input id="gwModelSearch" style="flex:1; min-width:180px" placeholder="搜索模型 ID / 名称（跨上游）…" oninput="gwModelSearchInput()">
         <button class="ghost" id="gwModelToggle" data-act="gw-models-toggle" style="display:none;min-width:76px;text-align:center">展开 ▼</button>
@@ -241,7 +255,7 @@
       <div class="muted" style="margin-top:var(--sp-1)"><span id="gwModelStats"></span> · 总清单 = 客户端 GET /v1/models；增删改在「上游账号」对应上游操作</div>
       <div id="gwModelCatalog" style="margin-top:var(--sp-2)"></div>
       <p class="muted" style="margin-top:var(--sp-3)">
-        接入：baseURL <code id="gwBaseHint">http://127.0.0.1:3081/v1</code>（OpenAI 格式 /chat/completions，或 Anthropic 格式 /v1/messages），API Key 填上方虚拟 Key。wb 模型积分按官方口径实时扣除（与 App 内一致）；<b>zai/ 前缀模型由智谱 Key 计费</b>。可用模型以总清单为准（/v1/models）。
+        接入：baseURL <code id="gwBaseHint">http://127.0.0.1:3081/v1</code>（OpenAI 格式 /chat/completions，或 Anthropic 格式 /v1/messages），API Key 填上方虚拟 Key。wb 模型积分按官方口径实时扣除（与 App 内一致）；<b>zai/ 前缀模型由智谱 Key 计费</b>；kilo/ 前缀模型走 Kilo 免费池（零凭据零积分，prompt 可能被上游记录，勿发敏感内容）。可用模型以总清单为准（/v1/models）。
       </p>
       <p class="muted" id="gwLanHint" style="margin-top:var(--sp-1)"></p>
       <details>
@@ -302,6 +316,7 @@
         <li><b>自动化操作与转售接口配额违反目标平台服务条款。</b>由此导致的账号封禁、条款违约或法律风险由使用者自行承担，作者不对使用结果负责。</li>
         <li><b>请勿购买任何「收费版」「卡密版」「公益中转版」。</b>本项目永远免费开源；无法审计的分发存在窃取凭证（明文 token）的风险。</li>
         <li><b>关于开源协议的诚实说明。</b>MIT 赋予的是代码层面的自由，<b>不赋予</b>以本项目名义宣传、售卖、捆绑分发，或要求作者提供支持与背书的权利。</li>
+        <li><b>第三方免费渠道的数据边界。</b>可选的 Kilo 免费池由 Kilo AI 公共网关提供，上游声明 prompt 可能被记录用于改进服务——请勿经该车道发送密码、密钥、个人身份信息等敏感内容；免费额度可能随时限流、收费或下线。</li>
         <li><b>作者保留止损的权利。</b>若滥用行为持续或上游环境变化，作者可能随时停止维护、删除仓库，且不另行通知。</li>
       </ol>
       <p class="muted">本工具与腾讯及官方产品无任何关联；完整声明见项目 README「使用声明（必读）」。</p>
@@ -588,8 +603,9 @@ async function loadGateway() {
   const s = r.summary;
   let html = '';
   if (s && s.requests > 0) {
-    // 按 provider 分小计：wb 记积分，zai 包月只记次数与 tokens（服务端已算好 s.zai）
+    // 按 provider 分小计：wb 记积分，zai 包月 / kilo 免费池只记次数与 tokens（服务端已算好 s.zai / s.kilo）
     const zaiS = s.zai || { requests: 0, promptTokens: 0, completionTokens: 0 };
+    const kiloS = s.kilo || { requests: 0, promptTokens: 0, completionTokens: 0 };
     const zaiEstToday = (zaiS.estTodayCredit !== undefined && zaiS.estTodayCredit !== null) ? ' · 今日 ≈' + fmtCredit(zaiS.estTodayCredit) : '';
     html += '<div class="row" style="margin-bottom:var(--sp-3)">' +
       '<span class="tag ' + (s.errors > 0 ? 'warn' : 'ok') + '">累计 ' + s.requests + ' 次请求</span>' +
@@ -597,20 +613,28 @@ async function loadGateway() {
       (s.errors > 0 ? '<span class="tag err">失败 ' + s.errors + '</span>' : '') +
       '<span class="tag ' + (s.credit === null ? 'warn' : 'ok') + '">wb 积分扣费 ' + (s.credit === null ? '含未知（wb 失败请求）' : fmtCredit(s.credit)) + '</span>' +
       (zaiS.requests > 0 ? '<span class="tag">zai ' + zaiS.requests + ' 次 · ' + (zaiS.promptTokens + zaiS.completionTokens) + ' tokens（包月）' + zaiEstToday + '</span>' : '') +
+      (kiloS.requests > 0 ? '<span class="tag kilo">kilo ' + kiloS.requests + ' 次 · ' + (kiloS.promptTokens + kiloS.completionTokens) + ' tokens（免费池）</span>' : '') +
       '<span class="tag">输入 ' + s.promptTokens + ' / 输出 ' + s.completionTokens + ' tokens</span></div>';
     const estCell = function (v) {
       return (v !== undefined && v !== null)
         ? '<span class="muted" title="按同款 wb 模型费率折算的估算值；包月套餐无实际积分扣费">≈' + fmtCredit(v) + '</span>'
         : '<span class="tag">包月</span>';
     };
+    const freeCell = '<span class="tag kilo">免费</span>';
     let hasZaiEst = false;
     html += '<table><tr><th>模型</th><th>上游</th><th class="num">请求</th><th class="num">tokens(入+出)</th><th class="num">积分</th><th class="num">今日积分</th></tr>' +
       s.byModel.map(function (m) {
         const isZai = m.provider === 'zai' || String(m.model).indexOf('zai/') === 0;
-        const badge = isZai ? '<span class="tag ok">zai</span>' : '<span class="tag">wb</span>';
+        const isKilo = m.provider === 'kilo' || String(m.model).indexOf('kilo/') === 0;
+        const badge = isKilo
+          ? '<span class="tag kilo" title="Kilo 免费池 · prompt 可能被上游记录用于改进服务，勿发送敏感内容">kilo</span>'
+          : isZai ? '<span class="tag ok">zai</span>' : '<span class="tag">wb</span>';
         let creditCell = fmtCredit(m.credit);
         let todayCell = fmtCredit(m.todayCredit);
-        if (isZai) {
+        if (isKilo) {
+          creditCell = freeCell;
+          todayCell = freeCell;
+        } else if (isZai) {
           creditCell = estCell(m.estCredit);
           todayCell = estCell(m.estTodayCredit);
           if (m.estTodayCredit !== undefined && m.estTodayCredit !== null) hasZaiEst = true;
@@ -621,7 +645,7 @@ async function loadGateway() {
   html += '<div class="muted" style="margin-top:var(--sp-4)">最近 ' + Math.min(usage.length, 30) + ' / ' + usage.length + ' 条调用明细</div>';
   const categoryLabel = { rate_limit_error: '限流', authentication_error: '鉴权', not_found_error: '不存在', invalid_request_error: '请求', overloaded_error: '过载', api_error: '服务端', client_aborted: '已取消' };
   html += '<table style="margin-top:var(--sp-1)"><tr><th>时间</th><th>账号</th><th>模型</th><th class="num">tokens</th><th class="num">积分</th><th>状态</th><th>分类</th></tr>' +
-    (usage.length ? usage.slice(0, 30).map(u => { const isZai = u.account === 'zai' || String(u.model).indexOf('zai/') === 0; return '<tr><td>' + new Date(u.ts).toLocaleTimeString() + '</td><td>' + esc(u.account) + '</td><td>' + esc(u.model) + '</td><td class="num">' + (u.promptTokens || 0) + ' + ' + (u.completionTokens || 0) + '</td><td class="num">' + (isZai ? '<span class="tag">包月</span>' : (u.credit === null || u.credit === undefined ? '—' : u.credit)) + '</td><td>' + (u.ok ? '<span class="tag ok">成功</span>' : '<span class="tag err" title="' + esc(u.error || '') + '">失败</span>') + '</td><td>' + (u.category ? '<span class="tag ' + (u.category === 'rate_limit_error' || u.category === 'client_aborted' ? 'warn' : 'err') + '">' + esc(categoryLabel[u.category] || u.category) + '</span>' : '') + '</td></tr>'; }).join('') : '<tr><td colspan="7" class="muted">暂无调用记录</td></tr>') + '</table>';
+    (usage.length ? usage.slice(0, 30).map(u => { const isZai = u.account === 'zai' || String(u.model).indexOf('zai/') === 0; const isKilo = u.account === 'kilo' || String(u.model).indexOf('kilo/') === 0; return '<tr><td>' + new Date(u.ts).toLocaleTimeString() + '</td><td>' + esc(u.account) + '</td><td>' + esc(u.model) + '</td><td class="num">' + (u.promptTokens || 0) + ' + ' + (u.completionTokens || 0) + '</td><td class="num">' + (isKilo ? '<span class="tag kilo">免费</span>' : (isZai ? '<span class="tag">包月</span>' : (u.credit === null || u.credit === undefined ? '—' : u.credit))) + '</td><td>' + (u.ok ? '<span class="tag ok">成功</span>' : '<span class="tag err" title="' + esc(u.error || '') + '">失败</span>') + '</td><td>' + (u.category ? '<span class="tag ' + (u.category === 'rate_limit_error' || u.category === 'client_aborted' ? 'warn' : 'err') + '">' + esc(categoryLabel[u.category] || u.category) + '</span>' : '') + '</td></tr>'; }).join('') : '<tr><td colspan="7" class="muted">暂无调用记录</td></tr>') + '</table>';
   document.getElementById('gwUsage').innerHTML = html;
   } catch {}
   // zai 套餐点数窗口快照（全渠道权威口径；30s 服务端缓存，静默失败不影响统计）
@@ -678,10 +702,40 @@ async function gwZaiSync(btn) {
   wbState('zai 模型拉取：GET {zaiBaseUrl}/models（免费）…', 'gwzai');
   try {
     const r = await api('/gateway/zai/models/sync', 'POST', {});
-    if (r.error) { wbState('zai 拉取失败：' + r.error, 'gwzai'); btn.textContent = '拉取失败'; }
-    else { wbState('zai 拉取：完成，' + r.count + ' 个模型已并入总清单', 'gwzai'); btn.textContent = '已拉取 ✓'; loadGateway(); }
-  } catch (e) { wbState('zai 拉取：失败', 'gwzai'); btn.textContent = '拉取失败'; }
+    wbState('zai 拉取：完成，' + r.count + ' 个模型已并入总清单', 'gwzai'); btn.textContent = '已拉取 ✓'; loadGateway();
+  } catch (e) { wbState('zai 拉取：失败（' + (e && e.message ? e.message : e) + '）', 'gwzai'); btn.textContent = '拉取失败'; }
   setTimeout(function () { btn.textContent = '拉取模型'; }, 1500);
+}
+async function gwKiloSync(btn) {
+  btn.textContent = '拉取中…';
+  wbState('Kilo 免费池拉取：GET {kiloBaseUrl}/models（isFree，零凭据）…', 'gwkilo');
+  try {
+    const r = await api('/gateway/kilo/models/sync', 'POST', {});
+    wbState('Kilo 拉取：完成，' + r.count + ' 个免费模型已并入总清单', 'gwkilo'); btn.textContent = '已拉取 ✓'; loadGateway();
+  } catch (e) { wbState('Kilo 拉取：失败（' + (e && e.message ? e.message : e) + '）', 'gwkilo'); btn.textContent = '拉取失败'; }
+  setTimeout(function () { btn.textContent = '拉取免费模型'; }, 1500);
+}
+async function gwKiloCopyFirst(btn) {
+  try {
+    const cfg = await api('/gateway/config');
+    const kiloList = (cfg.modelCatalog || []).filter(function (m) { return String(m.id).indexOf('kilo/') === 0; });
+    const first = kiloList.find(function (m) { return m.hint && m.hint.pick === 'first'; }) || kiloList[0];
+    if (!first) { wbState('清单里没有 kilo 模型——先点「拉取免费模型」', 'gwkilo'); return; }
+    await navigator.clipboard.writeText(first.id);
+    wbState('已复制 model id：' + first.id, 'gwkilo');
+    btn.textContent = '已复制 ✓';
+  } catch (e) { wbState('复制失败（' + (e && e.message ? e.message : e) + '）', 'gwkilo'); }
+  setTimeout(function () { btn.textContent = '复制首选 id'; }, 1500);
+}
+async function gwKiloDisable(btn) {
+  if (!confirm('将从总清单移除全部 kilo/ 免费池模型，确认？')) return;
+  btn.textContent = '移除中…';
+  try {
+    const r = await api('/gateway/kilo/disable', 'POST', {});
+    wbState('Kilo 免费池：已移除 ' + r.removed + ' 个模型', 'gwkilo');
+    loadGateway();
+  } catch (e) { wbState('Kilo 移除：失败', 'gwkilo'); }
+  setTimeout(function () { btn.textContent = '移除免费池模型'; }, 1500);
 }
 async function gwZaiDisable(btn) {
   if (!confirm('停用将清除 Zai API Key 并从总清单移除全部 zai/ 模型，确认？')) return;
@@ -728,30 +782,32 @@ async function gwZaiQuota(btn) {
 }
 // 模型清单 UI 状态：搜索词 + 模型页签 + 上游页签 + 各页签展开态，localStorage 持久化
 function modelUiState() {
-  const st = { q: '', expanded: { wb: false, zai: false }, modelTab: 'wb', aupTab: 'wb' };
+  const st = { q: '', expanded: { wb: false, zai: false, kilo: false }, modelTab: 'wb', aupTab: 'wb' };
   try {
     const saved = JSON.parse(localStorage.getItem('wb-model-ui') || '{}');
     if (typeof saved.q === 'string') st.q = saved.q;
     if (saved.expanded && typeof saved.expanded.wb === 'boolean' && typeof saved.expanded.zai === 'boolean') st.expanded = saved.expanded;
-    if (saved.modelTab === 'wb' || saved.modelTab === 'zai') st.modelTab = saved.modelTab;
-    if (saved.aupTab === 'wb' || saved.aupTab === 'zai') st.aupTab = saved.aupTab;
+    if (saved.modelTab === 'wb' || saved.modelTab === 'zai' || saved.modelTab === 'kilo') st.modelTab = saved.modelTab;
+    if (saved.aupTab === 'wb' || saved.aupTab === 'zai' || saved.aupTab === 'kilo') st.aupTab = saved.aupTab;
   } catch (e) {}
   return st;
 }
 function saveModelUiState(st) {
   try { localStorage.setItem('wb-model-ui', JSON.stringify(st)); } catch (e) {}
 }
-/** 上游页签（wb/zai 配置面板），save=false 用于启动时恢复不落盘 */
+/** 上游页签（wb/zai/kilo 配置面板），save=false 用于启动时恢复不落盘 */
 function switchAupTab(key, save) {
-  if (key !== 'wb' && key !== 'zai') key = 'wb';
+  if (key !== 'wb' && key !== 'zai' && key !== 'kilo') key = 'wb';
   if (save !== false) { const st = modelUiState(); st.aupTab = key; saveModelUiState(st); }
   document.getElementById('aupWb').style.display = key === 'wb' ? '' : 'none';
   document.getElementById('aupZai').style.display = key === 'zai' ? '' : 'none';
+  document.getElementById('aupKilo').style.display = key === 'kilo' ? '' : 'none';
   document.getElementById('aupTabWb').classList.toggle('active', key === 'wb');
   document.getElementById('aupTabZai').classList.toggle('active', key === 'zai');
+  document.getElementById('aupTabKilo').classList.toggle('active', key === 'kilo');
 }
 function switchModelTab(key) {
-  if (key !== 'wb' && key !== 'zai') key = 'wb';
+  if (key !== 'wb' && key !== 'zai' && key !== 'kilo') key = 'wb';
   const st = modelUiState(); st.modelTab = key; saveModelUiState(st);
   renderModelCatalog(window.__modelCatalogFull || []);
 }
@@ -763,13 +819,17 @@ function gwModelSearchInput() {
   clearTimeout(__modelSearchTimer);
   __modelSearchTimer = setTimeout(function () { renderModelCatalog(window.__modelCatalogFull || []); }, 150);
 }
-/** 组内排序：「能力」表头三态倍率排序（默认 → 正序 → 倒序 → 默认），无倍率沉底 */
+/** 组内排序：「能力」按倍率、「上下文/输出」按上下文，三态（默认 → 正序 → 倒序 → 默认），空值沉底 */
 function sortModelItems(items) {
   if (window.__modelSort !== 'asc' && window.__modelSort !== 'desc') return items;
   const dir = window.__modelSort === 'asc' ? 1 : -1;
+  const byCtx = window.__modelSortKey === 'context';
   return items.slice().sort(function (a, b) {
-    const mul = function (m) { const v = Number(m.multiplier); return Number.isFinite(v) ? v : null; };
-    const av = mul(a), bv = mul(b);
+    const val = function (m) {
+      if (!byCtx) { const v = Number(m.multiplier); return Number.isFinite(v) ? v : null; }
+      const v = Number(m.contextWindow); return Number.isFinite(v) && v > 0 ? v : null;
+    };
+    const av = val(a), bv = val(b);
     if (av === null && bv === null) return String(a.id).localeCompare(String(b.id));
     if (av === null) return 1;
     if (bv === null) return -1;
@@ -783,17 +843,26 @@ function renderModelCatalog(catalog) {
   const st = modelUiState();
   const search = document.getElementById('gwModelSearch');
   if (search && search.value !== st.q) search.value = st.q;
-  const wb = catalog.filter(function (m) { return String(m.id).indexOf('zai/') !== 0; });
+  const wb = catalog.filter(function (m) { return String(m.id).indexOf('zai/') !== 0 && String(m.id).indexOf('kilo/') !== 0; });
+  const kilo = catalog.filter(function (m) { return String(m.id).indexOf('kilo/') === 0; });
   const zai = catalog.filter(function (m) { return String(m.id).indexOf('zai/') === 0; });
   const stats = document.getElementById('gwModelStats');
-  if (stats) stats.textContent = '共 ' + catalog.length + ' 个 · wb ' + wb.length + ' · zai ' + zai.length;
+  if (stats) stats.textContent = '共 ' + catalog.length + ' 个 · wb ' + wb.length + ' · kilo ' + kilo.length + ' · zai ' + zai.length;
   const a1 = document.getElementById('gwWbModelCatalog');
   if (a1) a1.innerHTML = '<div class="muted">wb 模型 ' + wb.length + ' 个 · 在「网关代理」的 WorkBuddy 页签查看/管理</div>';
+  // 上游页签徽标 + kilo 面板计数（与 renderZai 的 aupTabZai 徽标同款）
+  const kiloTabBtn = document.getElementById('aupTabKilo');
+  if (kiloTabBtn) kiloTabBtn.innerHTML = 'Kilo · 免费池 <span class="tag kilo">' + kilo.length + '</span>';
+  const kiloModels = document.getElementById('gwKiloModels');
+  if (kiloModels) kiloModels.innerHTML = kilo.length
+    ? '<div class="muted">kilo 免费模型 ' + kilo.length + ' 个 · 实测备注（用哪个）与用法见「网关代理」模型清单的 Kilo 页签</div>'
+    : '<div class="muted">尚未拉取免费池——点上方「拉取免费模型」</div>';
   const q = st.q.trim().toLowerCase();
   const match = function (m) {
     return q === '' || String(m.id).toLowerCase().indexOf(q) !== -1 || String(m.name || '').toLowerCase().indexOf(q) !== -1;
   };
   const wbHit = q === '' ? null : wb.filter(match).length;
+  const kiloHit = q === '' ? null : kilo.filter(match).length;
   const zaiHit = q === '' ? null : zai.filter(match).length;
   // 页签徽标：平时显示总数，搜索时显示 命中/总数
   const setTab = function (id, base, total, hit) {
@@ -803,20 +872,33 @@ function renderModelCatalog(catalog) {
     btn.innerHTML = base + ' <span class="grp-count">' + (hit === null ? total : hit + ' / ' + total) + '</span>';
   };
   setTab('modelTabWb', 'WorkBuddy · 积分计费', wb.length, wbHit);
+  setTab('modelTabKilo', 'Kilo · 免费池', kilo.length, kiloHit);
   setTab('modelTabZai', 'Zai Coding · 包月', zai.length, zaiHit);
-  const sortMark = window.__modelSort === 'asc' ? ' ▲' : window.__modelSort === 'desc' ? ' ▼' : '';
+  const dirMark = function (key) {
+    return (window.__modelSort === 'asc' || window.__modelSort === 'desc') && (window.__modelSortKey || 'multiplier') === key
+      ? (window.__modelSort === 'asc' ? ' ▲' : ' ▼') : '';
+  };
+  const sortMarkMul = dirMark('multiplier');
+  const sortMarkCtx = dirMark('context');
   if (q !== '') {
-    // 跨上游搜索：合并命中（wb 在前 zai 在后），带上游徽标列
-    const items = sortModelItems(wb.filter(match)).concat(sortModelItems(zai.filter(match)));
+    // 跨上游搜索：合并命中（wb 在前，kilo/zai 在后），带上游徽标列
+    const items = sortModelItems(wb.filter(match)).concat(sortModelItems(kilo.filter(match))).concat(sortModelItems(zai.filter(match)));
     el.innerHTML = items.length
-      ? '<table><tr><th>ID</th><th>上游</th><th>名称</th><th data-act="gw-model-sort" style="cursor:pointer" title="点击按倍率正序 / 倒序排序（再点一次恢复默认顺序）">能力' + sortMark + '</th><th>上下文/输出</th><th>标签</th><th>来源类型</th><th>最近调用成功</th><th></th></tr>' +
+      ? '<table><tr><th>ID</th><th>上游</th><th>名称</th><th data-act="gw-model-sort" data-key="multiplier" style="cursor:pointer" title="点击按倍率正序 / 倒序排序（再点一次恢复默认顺序）">能力' + sortMarkMul + '</th><th data-act="gw-model-sort" data-key="context" style="cursor:pointer" title="点击按上下文正序 / 倒序排序（再点一次恢复默认顺序）">上下文/输出' + sortMarkCtx + '</th><th>标签</th><th>来源类型</th><th>最近调用成功</th><th></th></tr>' +
         items.map(function (m) { return modelCatalogRow(m, true); }).join('') + '</table>'
       : '<div class="muted">无匹配「' + esc(st.q.trim()) + '」的模型</div>';
     syncStickyOffsets();
     return;
   }
   const key = st.modelTab;
-  const items = sortModelItems(key === 'wb' ? wb : zai);
+  // kilo 页签默认不按倍率排（免费无倍率语义）：首选置顶 → 普通按上下文降序 → 自动路由抽奖垫底；
+  // 用户点了任一列头（倍率/上下文）后，该排序对所有页签生效（再点一次恢复默认即回到 hint 排序）
+  const hintRank = function (m) { const p = m.hint && m.hint.pick; return p === 'first' ? 0 : p === 'avoid' ? 2 : 1; };
+  const sortActive = window.__modelSort === 'asc' || window.__modelSort === 'desc';
+  const items = key === 'wb' ? sortModelItems(wb)
+    : key === 'zai' ? sortModelItems(zai)
+    : sortActive ? sortModelItems(kilo)
+    : kilo.slice().sort(function (a, b) { return (hintRank(a) - hintRank(b)) || ((b.contextWindow || 0) - (a.contextWindow || 0)) || String(a.id).localeCompare(String(b.id)); });
   const expanded = !!st.expanded[key];
   const visible = expanded ? items : items.slice(0, 5);
   const hidden = items.length - visible.length;
@@ -825,8 +907,17 @@ function renderModelCatalog(catalog) {
     syncStickyOffsets();
     return;
   }
+  // kilo 页签表格上方加一行用法（怎么用 + 首选是哪个 + 图坑）；其他页签不加
+  const usageLine = key === 'kilo'
+    ? (function () {
+        const first = kilo.find(function (m) { return m.hint && m.hint.pick === 'first'; });
+        return '<div class="muted" style="margin-bottom:var(--sp-1)">用法：model 填 <code>kilo/&lt;id&gt;</code>（baseURL 与虚拟 Key 同其他车道，不计 wb 积分）'
+          + (first ? ' · 首选 <b class="mono">' + esc(first.id) + '</b> <button class="ghost" data-act="gw-kilo-copy-first">复制首选 id</button>' : '')
+          + ' · ⚠ 带图对话配纯文本模型会 404 且客户端持续重发图</div>';
+      })()
+    : '';
   // 展开/收起是同一个按钮、同一个位置（表格下方），只换文案——用户点完展开，收起就在原位
-  el.innerHTML = '<table><tr><th>ID</th><th>名称</th><th data-act="gw-model-sort" style="cursor:pointer" title="点击按倍率正序 / 倒序排序（再点一次恢复默认顺序）">能力' + sortMark + '</th><th>上下文/输出</th><th>标签</th><th>来源类型</th><th>最近调用成功</th><th></th></tr>' +
+  el.innerHTML = usageLine + '<table><tr><th>ID</th><th>名称</th><th data-act="gw-model-sort" data-key="multiplier" style="cursor:pointer" title="点击按倍率正序 / 倒序排序（再点一次恢复默认顺序）">能力' + sortMarkMul + '</th><th data-act="gw-model-sort" data-key="context" style="cursor:pointer" title="点击按上下文正序 / 倒序排序（再点一次恢复默认顺序）">上下文/输出' + sortMarkCtx + '</th><th>标签</th><th>来源类型</th><th>最近调用成功</th><th></th></tr>' +
     visible.map(function (m) { return modelCatalogRow(m, false); }).join('') + '</table>';
         const tglBtn = document.getElementById('gwModelToggle');
     if (tglBtn) {
@@ -848,12 +939,16 @@ function modelCatalogRow(m, withProvider) {
   if (m.images) meta.push('图');
   if (m.toolCall) meta.push('工具');
   return '<tr>' +
-    '<td class="mono"><b>' + esc(m.id) + '</b></td>' +
-    (withProvider ? '<td>' + (String(m.id).indexOf('zai/') === 0 ? '<span class="tag ok">zai</span>' : '<span class="tag">wb</span>') + '</td>' : '') +
+    '<td class="mono">' + (m.hint && m.hint.pick === 'first' ? '<span class="tag ok">首选</span> ' : '') + '<b>' + esc(m.id) + '</b></td>' +
+    (withProvider ? '<td>' + (String(m.id).indexOf('zai/') === 0
+      ? '<span class="tag ok">zai</span>'
+      : String(m.id).indexOf('kilo/') === 0
+        ? '<span class="tag kilo" title="Kilo 免费池 · prompt 可能被上游记录用于改进服务，勿发送敏感内容' + (m.hint && m.hint.note ? '\n' + m.hint.note : '') + '">kilo</span>'
+        : '<span class="tag">wb</span>') + '</td>' : '') +
     '<td>' + esc(m.name || '') + '</td>' +
     '<td>' + esc(meta.join(' · ')) + '</td>' +
     '<td>' + esc(ctxText) + '</td>' +
-    '<td>' + esc((m.tags || []).join('，')) + '</td>' +
+    '<td>' + esc((m.tags || []).join('，')) + (m.hint && m.hint.note ? '<div class="muted">' + esc(m.hint.note) + '</div>' : '') + '</td>' +
     '<td>' + esc(sourceLabel[m.source] || m.source || '') + '</td>' +
     '<td>' + (m.lastSeenAt ? new Date(m.lastSeenAt).toLocaleString() : '—') + '</td>' +
     '<td>' + (m.source === 'manual' ? '<button class="ghost" data-act="gw-model-del" data-id="' + esc(m.id) + '">移除</button>' : '') + '</td>' +
@@ -862,7 +957,7 @@ function modelCatalogRow(m, withProvider) {
 /** 表格下方唯一的展开/收起按钮：原地翻转当前模型页签的展开态 */
 function gwModelsToggle(btn) {
   const key = btn.dataset.key || modelUiState().modelTab;
-  if (key !== 'wb' && key !== 'zai') return;
+  if (key !== 'wb' && key !== 'zai' && key !== 'kilo') return;
   const st = modelUiState();
   st.expanded[key] = !st.expanded[key];
   saveModelUiState(st);
@@ -1115,10 +1210,14 @@ document.addEventListener('click', async (ev) => {
       case 'gw-nav': gwNavTo(btn); break;
       case 'aup-tab': switchAupTab(btn.dataset.key); break;
       case 'model-tab': switchModelTab(btn.dataset.key); break;
-      case 'gw-model-sort':
-        window.__modelSort = window.__modelSort === 'asc' ? 'desc' : (window.__modelSort === 'desc' ? null : 'asc');
+      case 'gw-model-sort': {
+        // 点非当前列从头正序开始；同列三态循环 正序 → 倒序 → 恢复默认
+        const sortKey = btn.dataset.key || 'multiplier';
+        if ((window.__modelSortKey || 'multiplier') !== sortKey) { window.__modelSortKey = sortKey; window.__modelSort = 'asc'; }
+        else window.__modelSort = window.__modelSort === 'asc' ? 'desc' : (window.__modelSort === 'desc' ? null : 'asc');
         renderModelCatalog(window.__modelCatalogFull || []);
         break;
+      }
       case 'gw-model-add': await gwModelAdd(btn); break;
       case 'gw-model-del': await gwModelDel(btn); break;
       case 'gw-models-refresh': await gwRefreshModels(btn); break;
@@ -1127,6 +1226,9 @@ document.addEventListener('click', async (ev) => {
       case 'gw-zai-sync': await gwZaiSync(btn); break;
       case 'gw-zai-quota': await gwZaiQuota(btn); break;
       case 'gw-zai-disable': await gwZaiDisable(btn); break;
+      case 'gw-kilo-sync': await gwKiloSync(btn); break;
+      case 'gw-kilo-copy-first': await gwKiloCopyFirst(btn); break;
+      case 'gw-kilo-disable': await gwKiloDisable(btn); break;
       case 'gw-account-save': await gwSaveAccount(); break;
       case 'gw-sig-add': await gwAddSignature(btn); break;
       case 'gw-sig-del': await gwDeleteSignature(Number(btn.dataset.id)); break;
