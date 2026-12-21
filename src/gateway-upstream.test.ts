@@ -37,6 +37,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.unstubAllGlobals()
+  delete process.env['WB_TEST_KILO_RETRY_MS']
   for (const [key, value] of Object.entries(savedEnv)) {
     if (value === undefined) delete process.env[key]
     else process.env[key] = value
@@ -183,10 +184,10 @@ describe('chat completions streaming fallback', () => {
   })
 })
 
-describe('kilo 429 backoff retry', () => {
+describe('kilo 429 backoff retry（真实计时器 + 延迟注入，避免 CI 上 fake-timers 与回环 IO 互饿）', () => {
   const SSE_OK = 'data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}\n\ndata: [DONE]\n\n'
 
-  /** 起一个只挂 handleGateway 的回环服务 + kilo 模型目录，返回请求函数；fake timers 下用推进循环等退避 */
+  /** 起一个只挂 handleGateway 的回环服务 + kilo 模型目录；退避延迟经 env 注入为 5ms/10ms */
   async function startKiloGateway(fetchImpl: () => Promise<Response>) {
     const store = path.join(home, '.wb-hub')
     await mkdir(store, { recursive: true })
@@ -197,7 +198,7 @@ describe('kilo 429 backoff retry', () => {
       thinking: 'default',
       activeAccountId: account.id,
     }))
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    process.env['WB_TEST_KILO_RETRY_MS'] = '5,10'
     vi.stubGlobal('fetch', (async () => fetchImpl()) as typeof fetch)
     const { handleGateway } = await importGateway()
     const server = createServer((req, res) => {
@@ -222,27 +223,9 @@ describe('kilo 429 backoff retry', () => {
     })
     return {
       chat,
-      /**
-       * fake timers 冻结了真实 setTimeout：一边小步推进虚拟时钟（触发退避 sleep），
-       * 一边用 setImmediate 让真实回环 IO 前进（请求到达 handler、响应写回）——
-       * 只推时钟不让 IO 会把调度在未来的 sleep 永远留在队列里。
-       */
-      async settle(pending: Promise<{ status: number; body: string }>) {
-        let settled = false
-        const tracked = pending.then(
-          (r) => { settled = true; return r },
-          (e) => { settled = true; throw e },
-        )
-        for (let i = 0; i < 200 && !settled; i++) {
-          await vi.advanceTimersByTimeAsync(200)
-          await new Promise((resolve) => setImmediate(resolve))
-        }
-        return await tracked
-      },
       async close() {
+        delete process.env['WB_TEST_KILO_RETRY_MS']
         await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()))
-        vi.clearAllTimers()
-        vi.useRealTimers()
       },
     }
   }
@@ -255,7 +238,7 @@ describe('kilo 429 backoff retry', () => {
       return new Response(SSE_OK, { status: 200, headers: { 'content-type': 'text/event-stream' } })
     })
     try {
-      const result = await gw.settle(gw.chat())
+      const result = await gw.chat()
       expect(result.status).toBe(200)
       expect(upstreamCalls).toBe(3)
       expect(result.body).toContain('"content":"hi"')
@@ -272,7 +255,7 @@ describe('kilo 429 backoff retry', () => {
     })
     const store = path.join(home, '.wb-hub')
     try {
-      const result = await gw.settle(gw.chat())
+      const result = await gw.chat()
       expect(result.status).toBe(429)
       expect(upstreamCalls).toBe(3)
       const parsed = JSON.parse(result.body) as { error: { type: string; message: string } }
@@ -282,7 +265,7 @@ describe('kilo 429 backoff retry', () => {
         const usage = await readFile(path.join(store, 'gateway-usage.json'), 'utf8')
         expect(usage).toContain('kilo_rate_limited')
         expect(usage).toContain('Kilo 池限流中')
-      })
+      }, { timeout: 5000, interval: 100 })
     } finally {
       await gw.close()
     }

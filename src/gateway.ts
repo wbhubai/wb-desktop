@@ -1369,7 +1369,15 @@ export async function upstreamCall(account: WbAccount, body: Record<string, unkn
  * 那些全部针对 workbuddy 通道风控，对智谱端点既无意义也有害。
  */
 /** Kilo 429 退避序列：共享池软限流是高频瞬时事件，重试 2 次（2s/5s）后仍限流才如实透传。 */
-const KILO_429_RETRY_DELAYS_MS = [2_000, 5_000]
+const KILO_429_RETRY_DELAYS_MS = (() => {
+  // 测试接缝：WB_TEST_KILO_RETRY_MS=延迟1,延迟2 覆盖节奏（真实计时器下快速跑完，
+  // 避免 fake-timers 与回环 IO 互饿的 CI 超时）
+  const parsed = (process.env['WB_TEST_KILO_RETRY_MS'] ?? '')
+    .split(',')
+    .map((v) => Number(v.trim()))
+    .filter((v) => Number.isFinite(v) && v >= 0)
+  return parsed.length > 0 ? parsed : [2_000, 5_000]
+})()
 
 /** 可中断退避：等待期间客户端断开立即返回 false（放弃重试）。 */
 function sleepAbortable(ms: number, signal?: AbortSignal): Promise<boolean> {
