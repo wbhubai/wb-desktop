@@ -2,6 +2,7 @@ node_modules/
 .pnpm-store/
 dist/
 release/
+release-dev/
 *.log
 .DS_Store
 build/icon.png

@@ -55,6 +55,9 @@ wb-desktop 在本机维护多个 WorkBuddy/CodeBuddy 账号（登录态、Token 
 | `/api/gateway/models/sync` | POST | 免费同步官方模型目录（`/v3/config` ∪ 企业端点，含倍率/上下文/图片/工具元数据）；后台每日自动同步，真实调用成功的模型也会自动并入 |
 | `/api/gateway/models/refresh` | POST | 逐个探测清单内模型可用性（约 0.01 积分/个）；仅上游确认不存在才移除 |
 | `/api/gateway/zai/quota` | GET | 查询 zai 包月套餐真实额度（30s 缓存）：套餐名 + 各 token/积分窗口的已用/上限/百分比/重置时间；未配置 zaiApiKey 返回 400，上游不可用返回 503 |
+| `/api/gateway/kilo/models/sync` | POST | 同步 Kilo 免费池：GET 公共网关 `/models` 取 `isFree` 条目，`kilo/` 前缀整体替换入目录（零凭据，免费）；失败保留上次缓存；后台每日自动同步——清单无 kilo 条目即视为车道关闭，自动同步不写入，手动拉取可重新开启 |
+| `/api/gateway/kilo/disable` | POST | 移除全部 kilo 条目（=关闭免费车道；自动同步不会复活） |
+| `/api/gateway/kilo/status` | GET | 免费池健康探测：对清单第一个 kilo 模型发 1-token 真实请求（零凭据零成本）→ `{ok,status,latencyMs,model,error?,checkedAt}`；清单无 kilo 条目返回 400 |
 | `/api/gateway/key/rotate` | POST | 重置虚拟 Key |
 | `/api/gateway/rules/refresh` | POST | 立即拉取远程规则（未配置 `rulesUrl` 时返回提示） |
 
@@ -80,7 +83,7 @@ wb-desktop 在本机维护多个 WorkBuddy/CodeBuddy 账号（登录态、Token 
 ## 数据面：把 wb-desktop 当模型端点
 
 - `baseURL = http://127.0.0.1:3081/v1`，鉴权用虚拟 Key（`Authorization: Bearer <key>` / `x-api-key` / `?key=`），Key 在 UI「网关代理」页或 `GET /api/gateway/config` 查看。
-- 模型 id：wb 积分模型用小写短名（`glm-5.3-flash`、`hy3`、`kimi-k3-1`…）；配置了 Zai Coding Key 后 `zai/` 前缀模型走智谱套餐计费（不计 wb 积分，如 `zai/glm-5.3-flash`），套餐点数窗口用量见 `/api/gateway/zai/quota`
+- 模型 id：wb 积分模型用小写短名（`glm-5.3-flash`、`hy3`、`kimi-k3-1`…）；配置了 Zai Coding Key 后 `zai/` 前缀模型走智谱套餐计费（不计 wb 积分，如 `zai/glm-5.3-flash`），套餐点数窗口用量见 `/api/gateway/zai/quota`；`kilo/` 前缀模型走 Kilo 免费池（零凭据零积分，如 `kilo/z-ai/glm-5.3:free`；⚠️ 上游声明 prompt 可能被记录用于改进服务，勿发敏感内容），免费池管理见 `/api/gateway/kilo/models/sync`
 - 端点：`POST /v1/chat/completions`（OpenAI 格式，流式透传）、`POST /v1/messages`（Anthropic 格式，**真流式** SSE）、`POST /v1/messages/count_tokens`（本地估算）、`GET /v1/models`。
 - 支持流式、tools 双向映射、图片（Anthropic image → 上游，模型不支持时会明确回复/报错）、标准错误语义（`error.type` + `Retry-After`）、思考模式全局开关（`thinking:'disabled'` 时网关侧抑制思考内容下发）。
 - 计费与官方 App 一致（服务端按积分扣）；客户端断开会中止上游（中断不扣费，台账记 `client_aborted`）。
