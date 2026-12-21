@@ -14,7 +14,7 @@ A local account manager & AI model gateway for WorkBuddy / CodeBuddy, shipped as
 |---|---|
 | 🔑 **多账号管理** | WorkBuddy / CodeBuddy 双档位账号扫码登录、一键切换官方客户端登录态、Token 每日保活 |
 | ✅ **自动化** | 每日自动签到（可设时间窗错峰）、猫猫旅行自动派猫/领取、成长任务——不用再每天手动打卡 |
-| 🌉 **积分 → AI 网关** | 把账号积分变成 **OpenAI / Anthropic 兼容的本地 API**，ZCode、Claude Code 等工具填两个环境变量即可直接调用，积分计量与官方 App 完全一致 |
+| 🌉 **积分 → AI 网关** | 把账号积分变成 **OpenAI / Anthropic 兼容的本地 API**，ZCode、Claude Code 等工具填两个环境变量即可直接调用，积分计量与官方 App 完全一致；可选 **Kilo 免费池**备胎车道（零凭据零积分，一键拉取公共免费模型） |
 | 📦 **单文件常驻** | 免安装、双击即用；关闭窗口缩到托盘，签到 / 保活 / 网关在后台持续运行 |
 
 ![主界面：账号库与自动签到](docs/screenshots/main.png)
@@ -25,7 +25,7 @@ A local account manager & AI model gateway for WorkBuddy / CodeBuddy, shipped as
 
 ## ⚡ 30 秒上手
 
-1. 从 [Releases](https://github.com/wbhubai/wb-desktop/releases/latest) 下载 `wb-desktop-portable.exe`，双击运行
+1. 从 [Releases](https://github.com/wbhubai/wb-desktop/releases/latest) 下载 `wb-desktop-0_3_2-portable.exe`（版本号随 Release 递增），双击运行
 2. 「账号助手」页选择档位，扫码登录你的账号
 3. （可选）把账号积分接入本机 AI 客户端——在「网关代理」页复制虚拟 Key，然后：
 
@@ -44,7 +44,7 @@ set ANTHROPIC_API_KEY=<你的虚拟 Key>
 
 关闭窗口 = 缩到托盘继续运行；托盘右键「退出」才是真正退出。
 
-![网关代理：模型清单与虚拟 Key](docs/screenshots/gateway.png)
+![网关代理：Kilo 免费池首选、实测备注与模型清单](docs/screenshots/gateway.png)
 
 ## ✨ 功能一览
 
@@ -64,9 +64,9 @@ set ANTHROPIC_API_KEY=<你的虚拟 Key>
 
 - OpenAI 格式 `POST /v1/chat/completions`（流式透传，支持 tools）
 - Anthropic 格式 `POST /v1/messages`（协议转换，支持流式 / tools / thinking blocks）
-- 模型清单 `GET /v1/models`：官方目录零成本拉取，可手动增删、探测刷新，**按倍率一键排序**（点「能力」表头正序 / 倒序）
+- 模型清单 `GET /v1/models`：官方目录零成本拉取，可手动增删、探测刷新，**按倍率 / 上下文一键排序**（点「能力」「上下文/输出」表头正序 / 倒序）
 - 可选第二上游 **Zai Coding**（智谱 GLM 包月）：配置 API Key 后，`zai/` 前缀模型（如 `zai/glm-5.3-flash`）由智谱套餐计费，不计 WorkBuddy 积分；套餐点数窗口（5 小时 / 每周）可在「查额度」实时查看
-- 可选第三上游 **Kilo 免费池**（零凭据）：一键拉取 Kilo AI 公共网关的 `isFree` 免费模型（如 `kilo/z-ai/glm-5.3:free`），无 Key、无账号、不计积分；⚠️ 上游声明 **prompt 可能被记录用于改进服务**，免费池仅建议非敏感内容，额度按出口 IP 计且上游可能随时限流/调整池子
+- 可选第三上游 **Kilo 免费池**（零凭据）：一键拉取 Kilo AI 公共网关的 `isFree` 免费模型，无 Key、无账号、不计积分；**「首选」自动推导**（排除自动路由抽奖后按上下文取最大，随每次拉取更新）+ 每日后台同步 + 单模型实测备注；⚠️ 上游声明 **prompt 可能被记录用于改进服务**，免费池仅建议非敏感内容，额度按出口 IP 计且上游可能随时限流/调整池子（模型组成随之漂移）
 - 思考模式开关；上游 11128 通道拦截自动重发（推理前重试，不重复扣费）
 - 虚拟 Key 鉴权，可随时重置；用量台账按模型 / 账号汇总，跨重启保留
 - 可选内网监听（默认 9527）：仅开放 `/v1/*` 数据面，供局域网内其他设备接入
