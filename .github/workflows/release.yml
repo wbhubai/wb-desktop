@@ -39,6 +39,19 @@ jobs:
             grep -aE "FAIL |× |✗ |AssertionError|Error: |Timeout|expected" "$RUNNER_TEMP/test-output.txt" | tail -60
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: 失败诊断推送到 ci-diagnostics 分支（匿名 raw 可读）
+        if: failure()
+        shell: bash
+        run: |
+          tail -100 "$RUNNER_TEMP/test-output.txt" > ci-failure.md
+          git config user.email "ci@wbhubai.local"
+          git config user.name "wb-ci"
+          git fetch origin ci-diagnostics || true
+          git switch -C ci-diagnostics origin/ci-diagnostics 2>/dev/null || git switch -C ci-diagnostics
+          git add ci-failure.md
+          git commit -m "ci failure diagnostics ($(date -u +%FT%TZ))"
+          git push origin ci-diagnostics
+
       - name: Build portable exe
         run: pnpm run dist
 
