@@ -640,7 +640,8 @@ export async function importLocal(variant: 'cn' | 'ai'): Promise<unknown> {
 export async function removeAccount(accountId: string): Promise<boolean> {
   await loadAccounts()
   const ok = deleteAccountFrom(currentAccounts(), accountId)
-  if (ok) await persistAccounts()
+  // 用户显式删除：允许清空最后账号（否则账本守卫会拒绝「内存空覆盖非空磁盘」）
+  if (ok) await persistAccounts({ allowEmptyOverwrite: true })
   return ok
 }
 

@@ -60,15 +60,26 @@ let recordsMtimeMs = -1
 export async function loadAccounts(): Promise<WbAccount[]> {
   // mtime 未变时保留同一数组实例：网关每请求都调用，重复读盘既慢又会打断
   // 调用方对 records 的就地更新；外部进程写入后 mtime 变化自动重读
+  const file = dataFile('accounts.json')
+  let mtimeMs: number
   try {
-    const mtimeMs = (await stat(dataFile('accounts.json'))).mtimeMs
-    if (mtimeMs !== recordsMtimeMs) {
-      records = (await readJson<WbAccount[]>(dataFile('accounts.json'))) ?? []
-      recordsMtimeMs = mtimeMs
-    }
+    mtimeMs = (await stat(file)).mtimeMs
   } catch {
+    // 文件不存在 = 首跑/手动清理的合法空态；目录异常同样按空态返回
     records = []
     recordsMtimeMs = -1
+    return records
+  }
+  if (mtimeMs !== recordsMtimeMs) {
+    const parsed = await readJson<WbAccount[]>(file)
+    if (parsed === undefined) {
+      // 存在但读不出（损坏/杀软瞬时锁/双进程 rename 竞争的读取侧）：保留上一份好
+      // 数据并禁止静默清空——否则此后任一次持久化都会把空数组写回磁盘抹掉全部凭据。
+      // 不更新 recordsMtimeMs：下次调用自动重试读取，恢复后无缝衔接。
+      return records
+    }
+    records = parsed
+    recordsMtimeMs = mtimeMs
   }
   return records
 }
@@ -77,8 +88,17 @@ export function currentAccounts(): WbAccount[] {
   return records
 }
 
-export async function persistAccounts(): Promise<void> {
-  await atomicWriteJson(dataFile('accounts.json'), records)
+export async function persistAccounts(opts?: { allowEmptyOverwrite?: boolean }): Promise<void> {
+  const file = dataFile('accounts.json')
+  if (records.length === 0 && opts?.allowEmptyOverwrite !== true) {
+    // 最后防线：内存账本为空而磁盘仍有账号数据时拒绝写盘（读取降级后的误写会抹掉
+    // 全部凭据）。合法清空（UI 删除最后一个账号）由调用方显式传 allowEmptyOverwrite。
+    const disk = await readJson<WbAccount[]>(file)
+    if (Array.isArray(disk) && disk.length > 0) {
+      throw new Error('拒绝写入 accounts.json：内存账本为空而磁盘仍有账号数据（疑似读取降级），已阻止抹除')
+    }
+  }
+  await atomicWriteJson(file, records)
   recordsMtimeMs = -1
 }
 
