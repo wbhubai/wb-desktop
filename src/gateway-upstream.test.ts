@@ -42,7 +42,17 @@ afterEach(async () => {
     if (value === undefined) delete process.env[key]
     else process.env[key] = value
   }
-  await rm(home, { recursive: true, force: true })
+  // Windows 下台账异步落盘可能在 rm 过程中重建目录：重试删除直至成功
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      await rm(home, { recursive: true, force: true })
+      break
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | undefined)?.code ?? ''
+      if (attempt === 4 || (code !== 'ENOTEMPTY' && code !== 'EBUSY')) throw error
+      await new Promise((resolve) => setTimeout(resolve, 250))
+    }
+  }
 })
 
 describe('upstream concurrency slot vs client abort', () => {
@@ -242,6 +252,11 @@ describe('kilo 429 backoff retry（真实计时器 + 延迟注入，避免 CI �
       expect(result.status).toBe(200)
       expect(upstreamCalls).toBe(3)
       expect(result.body).toContain('"content":"hi"')
+      // 等台账落盘完成，避免 afterEach 清理目录时撞上异步写入
+      const usageFile = path.join(home, '.wb-hub', 'gateway-usage.json')
+      await vi.waitFor(async () => {
+        await readFile(usageFile, 'utf8')
+      })
     } finally {
       await gw.close()
     }

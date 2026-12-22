@@ -1518,7 +1518,6 @@ async function upstreamCallInner(account: WbAccount, effective: Record<string, u
         for (const stale of files.slice(0, Math.max(0, files.length - 20))) await rm(`${dir}/${stale}`, { force: true })
       } catch {}
       await new Promise((resolve) => setTimeout(resolve, 800))
-      await new Promise((resolve) => setTimeout(resolve, 800))
       response = sealBody(await attempt(UPSTREAM_HOST))
       if (response.status >= 500) response = sealBody(await attempt(UPSTREAM_FAILOVER_HOST))
       let retryText = response.ok ? '' : await response.text().catch(() => '')
@@ -1573,10 +1572,15 @@ function tallyUsage(account: string, model: string, usage: UpstreamChunk['usage'
   })
 }
 
-function parseUpstreamSse(text: string): UpstreamChunk[] {
+/** SSE data 行是否为精确终止帧（data: [DONE]，容忍空白变体）——正文含 [DONE] 子串的数据行不属于终止。 */
+export function isSseDoneLine(line: string): boolean {
+  return line.startsWith('data:') && line.slice(5).trim() === '[DONE]'
+}
+
+export function parseUpstreamSse(text: string): UpstreamChunk[] {
   const chunks: UpstreamChunk[] = []
   for (const line of text.split('\n')) {
-    if (!line.startsWith('data:') || line.includes('[DONE]')) continue
+    if (!line.startsWith('data:') || isSseDoneLine(line)) continue
     try {
       chunks.push(JSON.parse(line.slice(5)) as UpstreamChunk)
     } catch {}
@@ -1811,7 +1815,7 @@ async function handleChatCompletions(req: IncomingMessage, res: ServerResponse, 
   const flushEvent = (event: string): void => {
     const dataLine = event.split('\n').find((l) => l.startsWith('data:'))
     let outbound = event
-    if (dataLine && !dataLine.includes('[DONE]')) {
+    if (dataLine && !isSseDoneLine(dataLine)) {
       try {
         // kilo 方言（delta.reasoning）→ reasoning_content 预映射：不映射则全局思考
         // 开关失效、按 reasoning_content 解析的客户端在流式下丢失思考、空响应回填失效
@@ -2163,7 +2167,7 @@ async function handleAnthropicMessages(req: IncomingMessage, res: ServerResponse
     let truncated = false
     const flushEvent = (event: string): void => {
       const dataLine = event.split('\n').find((l) => l.startsWith('data:'))
-      if (!dataLine || dataLine.includes('[DONE]')) return
+      if (!dataLine || isSseDoneLine(dataLine)) return
       try {
         // kilo 的 delta.reasoning → reasoning_content 预映射，翻译器只认后者
         const chunk = kiloRoute ? normalizeKiloChunk(JSON.parse(dataLine.slice(5))) : (JSON.parse(dataLine.slice(5)) as UpstreamChunk)

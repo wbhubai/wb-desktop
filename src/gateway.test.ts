@@ -11,6 +11,7 @@ import {
   estimateAnthropicInputTokens,
   fetchZaiCatalog,
   fetchZaiQuota,
+  isSseDoneLine,
   learnModelInCatalog,
   mapUpstreamError,
   maskSecret,
@@ -19,6 +20,7 @@ import {
   normalizeChatChunk,
   parseEnterpriseModels,
   parseModelCatalog,
+  parseUpstreamSse,
   providerFor,
   sanitizeBody,
   summarizeUsage,
@@ -225,6 +227,21 @@ describe('mapUpstreamError', () => {
     expect(mapUpstreamError(429, 'x').retryAfterSec).toBeUndefined()
     // HTTP-date 等无法解析的值不透传
     expect(mapUpstreamError(429, 'x', 'Wed, 21 Oct 2026 07:28:00 GMT').retryAfterSec).toBeUndefined()
+  })
+})
+
+describe('SSE 终止帧精确匹配（[DONE] 子串不再丢正文）', () => {
+  it('正文含 [DONE] 子串的 delta 保留；data: [DONE] 各种变体仍判为终止帧', () => {
+    const chunks = parseUpstreamSse('data: {"choices":[{"delta":{"content":"看看这个 [DONE] 标记"}}]}\n\ndata: [DONE]\n\n')
+    expect(chunks).toHaveLength(1)
+    const delta = (chunks[0] as { choices?: { delta?: { content?: string } }[] }).choices?.[0]?.delta
+    expect(String(delta?.content)).toContain('[DONE]')
+    expect(isSseDoneLine('data: [DONE]')).toBe(true)
+    expect(isSseDoneLine('data: [DONE]  ')).toBe(true)
+    expect(isSseDoneLine('data:[DONE]')).toBe(true)
+    expect(isSseDoneLine('data: {"content":"[DONE]"}')).toBe(false)
+    expect(isSseDoneLine('data: x [DONE] x')).toBe(false)
+    expect(isSseDoneLine(': keepalive ping')).toBe(false)
   })
 })
 
