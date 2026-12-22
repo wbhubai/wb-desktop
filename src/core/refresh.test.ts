@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import type { KeepaliveRow } from './refresh.ts'
 import { refreshHeaders, refreshUrl, isTokenStale, runKeepaliveCycle, type KeepaliveRow } from './refresh.ts'
 import type { WbAccount } from './account.ts'
 
@@ -168,6 +169,22 @@ describe('transient refresh failures (频控不计连败、不标重登)', () =>
     expect(updates[updates.length - 1]!['refresh_fail_count']).toBeUndefined()
   })
 
+  it('12153 码包裹的 revoked/invalid_grant 是永久失效——不按瞬时分流（2026-12-21 会话吊销实案）', async () => {
+    const http = async () => ({
+      code: 12153,
+      message: 'refresh token failed:idsvc token: invalid_grant: refresh token revoked (http 401)',
+    })
+    let current: WbAccount = { id: 'a', email: 'a@x.com', access_token: 'at', refresh_token: 'rt' }
+    for (let i = 0; i < 3; i++) {
+      const batch: WbAccount[] = []
+      await runKeepaliveCycle([current], { keepaliveDays: 0 }, (u) => batch.push({ ...u }), { now: () => NOW + i * 60_000, http })
+      current = batch[batch.length - 1]!
+    }
+    // 被吊销的 refresh_token 重试一万次也不会活：必须计入连败走向「需重新登录」
+    expect(current['needs_relogin']).toBe(true)
+    expect(current['refresh_retry_at']).toBeUndefined()
+  })
+
   it('真失效（refresh token 无效类）仍计入连败走向重登', async () => {
     const http = async () => ({ code: 12125, message: 'refresh token 无效' })
     let current: WbAccount = { id: 'a', email: 'a@x.com', access_token: 'at', refresh_token: 'rt' }
@@ -178,5 +195,26 @@ describe('transient refresh failures (频控不计连败、不标重登)', () =>
     }
     expect(current['needs_relogin']).toBe(true)
     expect(current['needs_relogin_reason']).toContain('12125')
+  })
+})
+
+describe('刷新响应新字段捕获（5.13.2 适配预研）', () => {
+  it('sessionState 入账；未知新字段名经 observedNewKeys 上报（已知字段与 token 值不重复上报）', async () => {
+    const updates: WbAccount[] = []
+    const http = async () => ({
+      code: 0,
+      data: { accessToken: 'new-at', sessionState: 'ss-abc123', brandNewField: { x: 1 }, refreshExpiresIn: 1209600 },
+    })
+    const result = await runKeepaliveCycle(
+      [{ id: 'a', email: 'a@x.com', access_token: 'old-at', refresh_token: 'rt' }],
+      { keepaliveDays: 0 },
+      (updated) => updates.push({ ...updated }),
+      { now: () => 1_700_000_000_000, http },
+    )
+    const updated = updates[updates.length - 1]!
+    expect(updated['sessionState']).toBe('ss-abc123')
+    expect(updated['access_token']).toBe('new-at')
+    const row = result.refreshed[0] as KeepaliveRow & { observedNewKeys?: string[] }
+    expect(row.observedNewKeys).toEqual(['brandNewField'])
   })
 })

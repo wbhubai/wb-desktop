@@ -654,7 +654,14 @@ export async function refreshOne(accountId: string): Promise<unknown> {
   await loadAccounts()
   const account = findAccountIn(currentAccounts(), accountId)
   if (!account) throw new Error('账号不存在')
+  const who = getStr(account, 'nickname') || getStr(account, 'email') || accountId
   const result = await refreshAccountToken(account, persistUpdated)
+  if (!result.ok) {
+    // 失败必须进日志环：2026-12-21/22 会话被踢事件排查时日志环 0 条刷新记录，拖慢定位
+    pushLog(result.transient ? 'warn' : 'error', `刷新失败：${who}——${result.error ?? '未知原因'}${result.transient ? '（5 分钟后自动重试一次）' : ''}`)
+  } else if (result.observedNewKeys?.length) {
+    pushLog('info', `刷新响应出现新字段：${who} → ${result.observedNewKeys.join(', ')}（5.13.2 适配观察，仅键名）`)
+  }
   return { ok: result.ok, error: result.error, account: accountMeta(result.account) }
 }
 

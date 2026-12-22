@@ -20,7 +20,18 @@ export interface RefreshResult {
   error?: string
   /** true = 频控/会话冲突类瞬时失败：不计连败、不标重登，由保活流程延迟自动重试 */
   transient?: boolean
+  /** 刷新响应中出现的新字段名（5.13.2 适配观察，只含键名不含值） */
+  observedNewKeys?: string[]
 }
+
+/** 刷新响应的已知字段：之外的键经 observedNewKeys 上报（5.13.2 适配观察）。 */
+const KNOWN_REFRESH_FIELDS = new Set([
+  'accessToken', 'access_token',
+  'refreshToken', 'refresh_token',
+  'expiresAt', 'expires_at', 'expiresIn', 'expires_in',
+  'refreshExpiresAt', 'refresh_expires_at', 'refreshExpiresIn', 'refresh_expires_in',
+  'sessionState', 'session_state',
+])
 
 /** 频控类刷新失败的退避延迟：期间不重试（保活流程按此调度一次自动重试）。 */
 export const REFRESH_RETRY_DELAY_MS = 5 * 60_000
@@ -30,6 +41,10 @@ const TRANSIENT_REFRESH_CODES = new Set([12153])
 
 /** 频控类失败判定：已知拒绝码，或错误文案带频繁/限流语义。 */
 export function isTransientRefreshFailure(code: number | null, message: string): boolean {
+  // 永久失效优先于 12153 桶：上游会把 revoked/invalid_grant 包在 12153 码里返回——
+  // 若按瞬时分流会陷入「5 分钟重试已死 refresh_token」的循环，且永不提示重新登录
+  // （2026-12-21 会话吊销实案）
+  if (/invalid[ _-]?grant|revoked|refresh token (已失效|无效|被吊销)|token[ _-]?revoked/i.test(message)) return false
   if (code !== null && TRANSIENT_REFRESH_CODES.has(code)) return true
   return /频繁|稍后再试|稍后重试|频率|rate[ _-]?limit/i.test(message)
 }
@@ -169,13 +184,17 @@ export async function refreshAccountToken(
         ? now() + Number(data['refresh_expires_in']) * 1000
         : null)
   if (refreshExpiresAt !== null) updated['refreshExpiresAt'] = refreshExpiresAt
+  const sessionState = str(data, 'sessionState') || str(data, 'session_state')
+  if (sessionState) updated['sessionState'] = sessionState
   updated['refreshedAt'] = now()
   delete updated['needs_relogin']
   delete updated['needs_relogin_reason']
   delete updated['refresh_fail_count']
   delete updated['refresh_retry_at']
   await upsert(updated)
-  return { account: updated, ok: true }
+  // 5.13.2 适配预研：上报响应中已知字段之外的新键名（只上报键名，不含值）
+  const observedNewKeys = Object.keys(isPlainObject(data) ? data : {}).filter((key) => !KNOWN_REFRESH_FIELDS.has(key))
+  return { account: updated, ok: true, ...(observedNewKeys.length > 0 ? { observedNewKeys } : {}) }
 }
 
 /** Stale = missing expiry, expired, or remaining < lazyRefreshHours. */
@@ -204,6 +223,8 @@ export interface KeepaliveRow {
   /** true = 频控类瞬时失败（保活流程应调度一次延迟重试） */
   transient?: boolean
   error?: string
+  /** 刷新响应中出现的新字段名（5.13.2 适配观察，只含键名不含值） */
+  observedNewKeys?: string[]
 }
 
 /**
@@ -239,7 +260,7 @@ export async function runKeepaliveCycle(
     const result = await refreshAccountToken(account, upsert, deps)
     refreshed.push(
       result.ok
-        ? { email, accountId, status: 'ok' }
+        ? { email, accountId, status: 'ok', ...(result.observedNewKeys?.length ? { observedNewKeys: result.observedNewKeys } : {}) }
         : { email, accountId, status: 'failed', transient: result.transient === true, error: getStr(result.account, 'needs_relogin_reason') ?? result.error ?? '刷新失败' },
     )
   }
