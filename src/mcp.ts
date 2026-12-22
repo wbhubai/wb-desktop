@@ -112,7 +112,7 @@ export async function runMcpStdio(): Promise<void> {
         reply(req.id ?? null, {
           protocolVersion: requested,
           capabilities: { tools: {} },
-          serverInfo: { name: 'wb-desktop', version: '0.3.2' },
+          serverInfo: { name: 'wb-desktop', version: '0.3.3' },
         })
         continue
       }
