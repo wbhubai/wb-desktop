@@ -14,11 +14,12 @@
  * binds 127.0.0.1 only.
  */
 import { dataFile, loadAccounts, currentAccounts, persistAccounts, readConfig, writeConfig } from './store.ts'
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { buildAuthHeaders, findAccountIn, getStr, isEnvelope, type WbAccount } from './core/account.ts'
 import { refreshAccountToken } from './core/refresh.ts'
+import { pushLog } from './core/log.ts'
 import {
   KILO_DEFAULT_BASE_URL,
   KILO_MODEL_PREFIX,
@@ -776,32 +777,76 @@ export async function refreshRemoteRules(): Promise<{ fetched: number; error?: s
   }
 }
 
-/**
- * Upstream headers carrying the official CLI client fingerprint. The channel
- * verifier (error 11128) flags agent-shaped requests whose headers lack the
- * official client identity — the gateway is a local proxy for the user's own
- * account, so it presents the same identity the official CLI would.
- */
-async function gatewayHeaders(account: WbAccount): Promise<Record<string, string>> {
-  const requestId = randomUUID()
-  const conversationId = randomUUID()
+/** Official WorkBuddy desktop identity observed in installed 5.13.2 (CLI bundle 2.185.0). */
+export const OFFICIAL_WB_APP_VERSION = '5.13.2'
+export const OFFICIAL_WB_CLI_VERSION = '2.185.0'
+
+export interface GatewayRequestContext {
+  conversationId: string
+  conversationRequestId: string
+  acpConnectionId: string
+  conversationMessageId?: string
+  requestId?: string
+}
+
+function firstHeader(value: string | string[] | undefined): string | undefined {
+  const candidate = Array.isArray(value) ? value[0] : value
+  const trimmed = candidate?.trim()
+  return trimmed === '' ? undefined : trimmed
+}
+
+/** Preserve client conversation identity when supplied; fill absent fields locally. */
+export function buildGatewayRequestContext(req: Pick<IncomingMessage, 'headers'>): GatewayRequestContext {
+  return {
+    conversationId: firstHeader(req.headers['x-conversation-id']) ?? randomUUID(),
+    conversationRequestId: firstHeader(req.headers['x-conversation-request-id']) ?? randomUUID(),
+    acpConnectionId: firstHeader(req.headers['acp-connection-id']) ?? randomUUID(),
+    ...(firstHeader(req.headers['x-conversation-message-id']) ? { conversationMessageId: firstHeader(req.headers['x-conversation-message-id']) } : {}),
+    ...(firstHeader(req.headers['x-request-id']) ? { requestId: firstHeader(req.headers['x-request-id']) } : {}),
+  }
+}
+
+/** Build the official WorkBuddy 5.13.2 request identity. */
+export function buildGatewayHeaders(account: WbAccount, context: Partial<GatewayRequestContext> = {}): Record<string, string> {
+  const conversationId = context.conversationId?.trim() || randomUUID()
+  const conversationRequestId = context.conversationRequestId?.trim() || randomUUID()
+  const acpConnectionId = context.acpConnectionId?.trim() || randomUUID()
+  const conversationMessageId = context.conversationMessageId?.trim() || randomUUID()
+  const requestId = context.requestId?.trim() || randomUUID()
+  const traceId = randomUUID().replaceAll('-', '')
+  const spanId = randomBytes(8).toString('hex')
+  const parentSpanId = randomBytes(8).toString('hex')
   return {
     ...buildAuthHeaders(account),
-    'x-product': 'SaaS',
-    'user-agent': 'CLI/2.114.2 CodeBuddy/2.114.2',
+    Accept: 'application/json',
+    'Accept-Encoding': 'identity',
+    'X-Product': 'SaaS',
+    'X-IDE-Type': 'WorkBuddy',
+    'X-IDE-Name': 'WorkBuddy',
+    'X-IDE-Version': OFFICIAL_WB_APP_VERSION,
+    'X-Private-Data': 'true',
+    'User-Agent': `WorkBuddy/${OFFICIAL_WB_APP_VERSION} WorkBuddy/${OFFICIAL_WB_APP_VERSION} CLI/${OFFICIAL_WB_CLI_VERSION}`,
     'x-requested-with': 'XMLHttpRequest',
-    'x-ide-type': 'CLI',
-    'x-ide-name': 'CLI',
-    'x-ide-version': '2.114.2',
-    'x-agent-intent': 'craft',
-    'x-agent-purpose': 'conversation',
-    'x-private-data': 'false',
+    'X-Conversation-ID': conversationId,
+    'X-Conversation-Request-ID': conversationRequestId,
+    'acp-connection-id': acpConnectionId,
+    'X-Conversation-Message-ID': conversationMessageId,
+    'X-Request-ID': requestId,
+    'X-Agent-Intent': 'craft',
+    'X-Agent-Purpose': 'conversation',
     'x-codebuddy-request': '1',
-    'x-conversation-id': conversationId,
-    'x-conversation-request-id': randomUUID(),
-    'x-conversation-message-id': requestId,
-    'x-request-id': requestId,
+    traceparent: `00-${traceId}-${spanId}-01`,
+    b3: `${traceId}-${spanId}-1-${parentSpanId}`,
+    'X-B3-TraceId': traceId,
+    'X-B3-ParentSpanId': parentSpanId,
+    'X-B3-SpanId': spanId,
+    'X-B3-Sampled': '1',
+    'X-Trace-ID': traceId,
   }
+}
+
+async function gatewayHeaders(account: WbAccount, context?: GatewayRequestContext): Promise<Record<string, string>> {
+  return buildGatewayHeaders(account, context)
 }
 
 /** The account the gateway serves with: active selection, else first usable. */
@@ -1460,16 +1505,21 @@ async function zaiCall(config: GatewayConfig, body: Record<string, unknown>, sig
   }
 }
 
-async function upstreamCallInner(account: WbAccount, effective: Record<string, unknown>, signal?: AbortSignal): Promise<Response> {
+async function upstreamCallInner(account: WbAccount, effective: Record<string, unknown>, signal?: AbortSignal, requestContext?: GatewayRequestContext): Promise<Response> {
   // 内部总控：客户端断开（外部 signal）与内部超时共用一个 controller
   const controller = new AbortController()
   signal?.addEventListener('abort', () => controller.abort(signal.reason), { once: true })
   const ttfbTimer = setTimeout(() => controller.abort(new Error('upstream ttfb timeout')), UPSTREAM_TTFB_MS)
   ttfbTimer.unref?.()
+  const context = requestContext ?? buildGatewayRequestContext({ headers: {} })
+  // attempt 以「当前生效账号」构造请求头：401 刷新成功后必须切到 result.account
+  // （refreshAccountToken 只改副本，account 原对象永远带旧 token——继续用它重试
+  // 必然再次 401，这正是 401 无法自愈的根因）。
+  let liveAccount = account
   const attempt = async (host: string): Promise<Response> =>
     await fetch(host + UPSTREAM_PATH, {
       method: 'POST',
-      headers: { ...(await gatewayHeaders(account)), 'content-type': 'application/json' },
+      headers: { ...(await gatewayHeaders(liveAccount, context)), 'content-type': 'application/json' },
       body: JSON.stringify(effective),
       signal: controller.signal,
     })
@@ -1496,12 +1546,33 @@ async function upstreamCallInner(account: WbAccount, effective: Record<string, u
   if (response.status >= 500) response = sealBody(await attempt(UPSTREAM_FAILOVER_HOST))
   if (response.status === 401 && Date.now() - lastRefreshAt > REFRESH_COOLDOWN_MS) {
     lastRefreshAt = Date.now()
+    const who = accountName(account)
+    pushLog('warn', `网关 401：触发自动刷新（账号 ${who}）`)
     const result = await refreshAccountToken(account, async (updated) => {
-      const index = currentAccounts().indexOf(account)
-      if (index >= 0) currentAccounts()[index] = updated
+      // 必须按 id 定位，不能用 indexOf(account)：飞行中请求持有的 account 引用
+      // 在任何一次 loadAccounts() 重载后即成为孤儿（loadAccounts 会重建数组与对象），
+      // indexOf 返回 -1 → 刷新得到的新 token 被静默丢弃，而服务端已完成轮换 →
+      // 磁盘上的 refresh_token 就此作废，后续刷新必然 revoked。
+      const accounts = currentAccounts()
+      const index = accounts.findIndex((entry) => getStr(entry, 'id') === getStr(updated, 'id'))
+      if (index < 0) {
+        // 按 id 未命中（账本被重载/账号被移除）：必须把新记录追加进账本再落盘，
+        // 否则服务端已轮换的 token 丢失，磁盘 refresh_token 作废 → 后续必然 revoked
+        pushLog('warn', `网关 401 刷新：账号 ${who} 不在内存账本中，追加新记录后落盘`)
+        accounts.push(updated)
+      } else {
+        accounts[index] = updated
+      }
       await persistAccounts()
     })
-    if (result.ok) response = sealBody(await attempt(UPSTREAM_HOST))
+    if (result.ok) {
+      // 切到刷新后的账号对象再重试（attempt 读 liveAccount）
+      liveAccount = result.account
+      response = sealBody(await attempt(UPSTREAM_HOST))
+      pushLog(response.status === 401 ? 'error' : 'info', `网关 401 刷新后重试：${response.status}（账号 ${who}）`)
+    } else {
+      pushLog('error', `网关 401 自动刷新失败（账号 ${who}）：${result.error ?? '未知原因'}`)
+    }
   }
   // 11128 通道风控拦截是官方提示可重发的瞬时错误——自动重发一次
   if (response.status === 400) {

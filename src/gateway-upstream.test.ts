@@ -324,3 +324,123 @@ describe('kilo catalog daily auto-sync', () => {
     expect(ids).not.toContain('kilo/old-model:free')
   })
 })
+
+describe('401 自动刷新的 token 写回与重试（回归缺陷 1/2）', () => {
+  /** 写 accounts.json + gateway.json */
+  async function seed(): Promise<string> {
+    const store = path.join(home, '.wb-hub')
+    await mkdir(store, { recursive: true })
+    await writeFile(path.join(store, 'accounts.json'), JSON.stringify([
+      { id: 'a1', email: 'a1@x.com', uid: 'u1', access_token: 'old-at', refresh_token: 'old-rt', variant: 'cn', domain: 'workbuddy.cn' },
+    ]))
+    await writeFile(path.join(store, 'gateway.json'), JSON.stringify({
+      virtualKey: 'test-key', models: ['glm-5.3-flash'], thinking: 'default', activeAccountId: 'a1',
+    }))
+    return store
+  }
+
+  /** stub 上游：旧 token → 401；新 token → 200；refresh → 轮换出新 token */
+  function stubUpstream(chatAuthHeaders: string[], counter: { refresh: number }): void {
+    vi.stubGlobal('fetch', (async (input: unknown, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input)
+      if (url.includes('/auth/token/refresh')) {
+        counter.refresh++
+        return new Response(JSON.stringify({ code: 0, data: { accessToken: 'new-at', refreshToken: 'new-rt', expiresIn: 3600 } }), { status: 200 })
+      }
+      if (url.includes('/v2/accounts')) {
+        return new Response(JSON.stringify({ code: 0, data: { data: { accounts: [] } } }), { status: 200 })
+      }
+      const auth = new Headers(init?.headers).get('authorization') ?? ''
+      chatAuthHeaders.push(auth)
+      return auth.includes('old-at')
+        ? new Response('unauthorized', { status: 401 })
+        : new Response('data: [DONE]\n\n', { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    }) as typeof fetch)
+  }
+
+  it('缺陷2：401 刷新成功后重试必须使用新 access_token（不能继续发旧 token）', async () => {
+    const store = await seed()
+    const { upstreamCall } = await importGateway()
+    // 与网关共用同一 store 模块实例，先加载账本（真实运行时 activeGatewayAccount 已做过）
+    const storeMod = await import('./store.ts')
+    await storeMod.loadAccounts()
+    const chatAuthHeaders: string[] = []
+    const counter = { refresh: 0 }
+    stubUpstream(chatAuthHeaders, counter)
+
+    const response = await upstreamCall(
+      { id: 'a1', email: 'a1@x.com', uid: 'u1', access_token: 'old-at', refresh_token: 'old-rt', variant: 'cn', domain: 'workbuddy.cn' },
+      { model: 'glm-5.3-flash' },
+    )
+    expect(counter.refresh).toBe(1)
+    expect(chatAuthHeaders).toHaveLength(2)
+    // 关键：重试必须带新 token（旧实现仍发 old-at → 再次 401）
+    expect(chatAuthHeaders[1]).toContain('new-at')
+    expect(response.status).toBe(200)
+    const persisted = JSON.parse(await readFile(path.join(store, 'accounts.json'), 'utf8')) as { access_token: string; refresh_token: string }[]
+    expect(persisted[0]!.access_token).toBe('new-at')
+    expect(persisted[0]!.refresh_token).toBe('new-rt')
+  })
+
+  it('缺陷1：飞行中请求的账号引用在 loadAccounts 重载后失效，刷新结果仍须按 id 写回', async () => {
+    const store = await seed()
+    const { upstreamCall } = await importGateway()
+    const storeMod = await import('./store.ts')
+    const staleRef = (await storeMod.loadAccounts())[0]!
+    // 外部进程写盘（mtime 变化）→ loadAccounts 重建数组与对象 → staleRef 成为孤儿引用
+    await writeFile(path.join(store, 'accounts.json'), JSON.stringify([
+      { id: 'a1', email: 'a1@x.com', uid: 'u1', access_token: 'old-at', refresh_token: 'old-rt', variant: 'cn', domain: 'workbuddy.cn' },
+    ]))
+    await storeMod.loadAccounts()
+    expect(storeMod.currentAccounts().indexOf(staleRef)).toBe(-1) // 确认引用已失效
+
+    const chatAuthHeaders: string[] = []
+    const counter = { refresh: 0 }
+    stubUpstream(chatAuthHeaders, counter)
+
+    const response = await upstreamCall(staleRef, { model: 'glm-5.3-flash' })
+    expect(counter.refresh).toBe(1)
+    // 旧实现：indexOf 返回 -1 → 新 token 静默丢弃 → 服务端已轮换 → 磁盘 refresh_token 作废
+    expect(response.status).toBe(200)
+    const persisted = JSON.parse(await readFile(path.join(store, 'accounts.json'), 'utf8')) as { access_token: string; refresh_token: string }[]
+    expect(persisted[0]!.access_token).toBe('new-at')
+    expect(persisted[0]!.refresh_token).toBe('new-rt')
+  })
+})
+
+describe('网关 401 刷新链路可观测性（回归缺陷 3）', () => {
+  it('401 自动刷新与重试结果写入日志环（不再是无日志黑盒）', async () => {
+    const store = path.join(home, '.wb-hub')
+    await mkdir(store, { recursive: true })
+    await writeFile(path.join(store, 'accounts.json'), JSON.stringify([
+      { id: 'a1', email: 'a1@x.com', uid: 'u1', access_token: 'old-at', refresh_token: 'old-rt', variant: 'cn', domain: 'workbuddy.cn' },
+    ]))
+    await writeFile(path.join(store, 'gateway.json'), JSON.stringify({
+      virtualKey: 'test-key', models: ['glm-5.3-flash'], thinking: 'default', activeAccountId: 'a1',
+    }))
+    const { upstreamCall } = await importGateway()
+    const storeMod = await import('./store.ts')
+    await storeMod.loadAccounts()
+    const logMod = await import('./core/log.ts')
+    const before = logMod.recentLogs().length
+    vi.stubGlobal('fetch', (async (input: unknown, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input)
+      if (url.includes('/auth/token/refresh')) {
+        return new Response(JSON.stringify({ code: 0, data: { accessToken: 'new-at', refreshToken: 'new-rt', expiresIn: 3600 } }), { status: 200 })
+      }
+      if (url.includes('/v2/accounts')) return new Response(JSON.stringify({ code: 0, data: { data: { accounts: [] } } }), { status: 200 })
+      const auth = new Headers(init?.headers).get('authorization') ?? ''
+      return auth.includes('old-at')
+        ? new Response('unauthorized', { status: 401 })
+        : new Response('data: [DONE]\n\n', { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    }) as typeof fetch)
+    await upstreamCall(
+      { id: 'a1', email: 'a1@x.com', uid: 'u1', access_token: 'old-at', refresh_token: 'old-rt', variant: 'cn', domain: 'workbuddy.cn' },
+      { model: 'glm-5.3-flash' },
+    )
+    const newLogs = logMod.recentLogs().slice(0, logMod.recentLogs().length - before)
+    const messages = newLogs.map((l) => l.message)
+    expect(messages.some((m) => m.includes('网关 401') && m.includes('触发自动刷新'))).toBe(true)
+    expect(messages.some((m) => m.includes('网关 401 刷新后重试'))).toBe(true)
+  })
+})

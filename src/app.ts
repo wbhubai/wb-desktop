@@ -73,6 +73,7 @@ import { listAt, recordAt, buildEntry } from './core/error-log.ts'
 import { buildAccountObj, buildAuthObj, writeAccountToAuthFile } from './core/auth-file.ts'
 import { supportsCheckin, supportsTravel } from './core/variant.ts'
 import { AUTH_BACKUP_DIR, dataFile, loadAccounts, currentAccounts, persistAccounts, readConfig, readList, readJson, writeConfig } from './store.ts'
+import { pushLog } from './core/log.ts'
 
 const CHECKIN_PREFIX = '/v2/billing/meter'
 // wbs credits.rs 的套餐码表——官方 paid/free 端点自 2026-09 起强制要求 PackageCodes
@@ -101,18 +102,8 @@ function travelHeaders(account: WbAccount): Record<string, string> {
   }
 }
 
-const logRing: unknown[] = []
-export function pushLog(level: 'info' | 'warn' | 'error', message: string, detail?: unknown): void {
-  const entry = { ts: Date.now(), level, message, detail }
-  logRing.push(entry)
-  if (logRing.length > 200) logRing.splice(0, logRing.length - 200)
-  if (level === 'error') console.error(`[wb] ${message}`, detail === undefined ? '' : JSON.stringify(detail))
-  else console.log(`[wb] ${message}`)
-}
-
-export function recentLogs(): unknown[] {
-  return [...logRing].reverse()
-}
+// 日志环下沉到 core/log.ts（gateway 的 401 刷新链路也需要记录，避免循环依赖）
+export { pushLog, recentLogs } from './core/log.ts'
 
 async function recordError(message: string, detail: unknown): Promise<void> {
   pushLog('error', message, detail)
