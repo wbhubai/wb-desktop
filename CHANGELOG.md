@@ -2,6 +2,21 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本遵循语义化版本。
 
+## [0.3.4] - 2026-12-23
+
+### 修复
+
+- **401 无法自愈（根因修复）**：网关 401 触发自动刷新成功后，重试仍使用**旧 access_token**——`refreshAccountToken` 只修改副本，`attempt` 闭包读的是原账号对象，导致重试必然再次 401。现在刷新成功后切换到刷新后的账号对象再重试
+- **自动刷新丢失 token**：飞行中请求持有的账号引用在 `loadAccounts()` 重载后即失效（重载会重建数组与对象），`indexOf(account)` 返回 -1 使新 token 被静默丢弃——而服务端已完成轮换，磁盘 `refresh_token` 就此作废，后续刷新必然 `revoked`。现在按 **id** 定位写回；id 未命中时追加记录而非丢弃
+- **网关 401 刷新链路补日志**：该链路此前完全无日志（无法判断自动刷新是否发生、是否成功），排查只能靠台账反推。现在触发/结果/重试状态均写入日志环；日志环下沉到 `core/log.ts` 以避免 gateway→app 循环依赖
+
+### 变更
+
+- 复刻官方 5.13.2 行为：刷新成功后立即用新 token 调 `GET /v2/accounts` 激活会话（官方 `fetchAccounts`），跳过该步会被业务网关判为未激活会话
+- 复刻官方 5.13.2 请求身份：`WorkBuddy` 客户端身份头、`X-Private-Data: true`、`X-Conversation-*`/`acp-connection-id`、B3/trace 头、`Accept-Encoding: identity`；透传客户端已有会话 ID，缺失时本地生成
+- 刷新响应中的 `tokenType` / `domain` 持久化到账号（此前仅记日志不落库）
+- 版本戳统一 0.3.4（含 MCP serverInfo）
+
 ## [0.3.3] - 2026-12-22
 
 ### 修复
