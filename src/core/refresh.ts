@@ -30,7 +30,7 @@ const KNOWN_REFRESH_FIELDS = new Set([
   'refreshToken', 'refresh_token',
   'expiresAt', 'expires_at', 'expiresIn', 'expires_in',
   'refreshExpiresAt', 'refresh_expires_at', 'refreshExpiresIn', 'refresh_expires_in',
-  'sessionState', 'session_state',
+  'sessionState', 'session_state', 'tokenType', 'token_type', 'domain',
 ])
 
 /** 频控类刷新失败的退避延迟：期间不重试（保活流程按此调度一次自动重试）。 */
@@ -186,12 +186,27 @@ export async function refreshAccountToken(
   if (refreshExpiresAt !== null) updated['refreshExpiresAt'] = refreshExpiresAt
   const sessionState = str(data, 'sessionState') || str(data, 'session_state')
   if (sessionState) updated['sessionState'] = sessionState
+  const tokenType = str(data, 'tokenType') || str(data, 'token_type')
+  if (tokenType) updated['token_type'] = tokenType
+  const refreshedDomain = str(data, 'domain')
+  if (refreshedDomain) updated['domain'] = refreshedDomain
   updated['refreshedAt'] = now()
   delete updated['needs_relogin']
   delete updated['needs_relogin_reason']
   delete updated['refresh_fail_count']
   delete updated['refresh_retry_at']
   await upsert(updated)
+  // 官方 fetchAccounts 行为（5.13.2 common2.js）：刷新成功后立即用新 token
+  // GET /v2/accounts 激活会话——跳过该步会被业务网关判为未激活会话并拒收。
+  // 只读、失败静默（激活失败不推翻刷新本身）。
+  try {
+    // 注意：官方 fetchAccounts 的 /v2/accounts 不带 plugin 前缀（与 refresh 路径不同）
+    const accountsUrl = `${variantApiEndpoint(variantOf(updated))}/v2/accounts`
+    await http(accountsUrl, 'GET', undefined, {
+      ...buildAuthHeaders(updated),
+      ...(updated['domain'] ? { 'X-Domain': String(updated['domain']) } : {}),
+    })
+  } catch {}
   // 5.13.2 适配预研：上报响应中已知字段之外的新键名（只上报键名，不含值）
   const observedNewKeys = Object.keys(isPlainObject(data) ? data : {}).filter((key) => !KNOWN_REFRESH_FIELDS.has(key))
   return { account: updated, ok: true, ...(observedNewKeys.length > 0 ? { observedNewKeys } : {}) }

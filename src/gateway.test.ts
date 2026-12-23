@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { DEFAULT_THINKING } from './gateway.ts'
 import {
   anthropicMessageStart,
+  buildGatewayHeaders,
+  buildGatewayRequestContext,
   anthropicToOpenAi,
   buildDegradedBody,
   createAnthropicStreamTranslator,
@@ -208,6 +210,42 @@ describe('anthropicToOpenAi image & params mapping', () => {
       messages: [{ role: 'user', content: 'hi' }],
     } as unknown as AnthropicBody
     expect(anthropicToOpenAi(body).stop).toEqual(['END', 'STOP'])
+  })
+})
+
+describe('official WorkBuddy 5.13.2 gateway identity', () => {
+  it('uses WorkBuddy desktop identity, current CLI version, private-data=true and trace headers', () => {
+    const headers = buildGatewayHeaders({ id: 'a', access_token: 'token-not-asserted', uid: 'uid-a', domain: 'workbuddy.cn', variant: 'cn' }, {
+      conversationId: 'conv-a', conversationRequestId: 'req-a', acpConnectionId: 'acp-a',
+    })
+    expect(headers['X-IDE-Type']).toBe('WorkBuddy')
+    expect(headers['X-IDE-Name']).toBe('WorkBuddy')
+    expect(headers['X-IDE-Version']).toBe('5.13.2')
+    expect(headers['X-Private-Data']).toBe('true')
+    expect(headers['User-Agent']).toBe('WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0')
+    expect(headers['X-Domain']).toBe('workbuddy.cn')
+    expect(headers['X-Conversation-ID']).toBe('conv-a')
+    expect(headers['X-Conversation-Request-ID']).toBe('req-a')
+    expect(headers['acp-connection-id']).toBe('acp-a')
+    expect(headers['X-Conversation-Message-ID']).toMatch(/^[0-9a-f-]{36}$/)
+    expect(headers['X-Request-ID']).toMatch(/^[0-9a-f-]{36}$/)
+    expect(headers['traceparent']).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/)
+    expect(headers['b3']).toMatch(/^[0-9a-f]{32}-[0-9a-f]{16}-1-[0-9a-f]{16}$/)
+    expect(headers['X-B3-TraceId']).toMatch(/^[0-9a-f]{32}$/)
+    expect(headers['X-B3-ParentSpanId']).toMatch(/^[0-9a-f]{16}$/)
+    expect(headers['X-B3-SpanId']).toMatch(/^[0-9a-f]{16}$/)
+    expect(headers['X-B3-Sampled']).toBe('1')
+    expect(headers['X-Trace-ID']).toMatch(/^[0-9a-f]{32}$/)
+    expect(headers['Accept-Encoding']).toBe('identity')
+  })
+
+  it('generates context when client headers are absent and preserves valid client headers', () => {
+    const generated = buildGatewayRequestContext({ headers: {} } as never)
+    expect(generated.conversationId).toMatch(/^[0-9a-f-]{36}$/)
+    const preserved = buildGatewayRequestContext({ headers: {
+      'x-conversation-id': 'conv-client', 'x-conversation-request-id': ['req-client'], 'acp-connection-id': 'acp-client',
+    } } as never)
+    expect(preserved).toEqual({ conversationId: 'conv-client', conversationRequestId: 'req-client', acpConnectionId: 'acp-client' })
   })
 })
 

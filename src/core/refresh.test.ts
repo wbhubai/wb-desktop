@@ -190,11 +190,41 @@ describe('transient refresh failures (频控不计连败、不标重登)', () =>
     let current: WbAccount = { id: 'a', email: 'a@x.com', access_token: 'at', refresh_token: 'rt' }
     for (let i = 0; i < 3; i++) {
       const batch: WbAccount[] = []
-      await runKeepaliveCycle([current], { keepaliveDays: 0 }, (u) => batch.push({ ...u }), { now: () => NOW, http })
+      await runKeepaliveCycle([current], { keepaliveDays: 0 }, (u) => batch.push({ ...u }), { now: () => NOW + i * 60_000, http })
       current = batch[batch.length - 1]!
     }
     expect(current['needs_relogin']).toBe(true)
     expect(current['needs_relogin_reason']).toContain('12125')
+  })
+})
+
+describe('刷新后用新 token 激活会话（复刻官方 fetchAccounts）', () => {
+  const NOW = 1_700_000_000_000
+  it('刷新成功后用新 token 调 GET /v2/accounts 激活会话（复刻官方 fetchAccounts）', async () => {
+    const requests: { url: string; method: string; hasBody: boolean; headers: Record<string, string> }[] = []
+    const http = async (url: string, method: string, body: unknown, headers: Record<string, string> = {}) => {
+      requests.push({ url, method, hasBody: body !== undefined, headers: { Authorization: headers['Authorization'] ?? '', 'X-Domain': headers['X-Domain'] ?? '' } })
+      if (url.includes('/auth/token/refresh')) {
+        return { code: 0, data: { accessToken: 'new-at', refreshToken: 'rt2', domain: 'workbuddy.cn' } }
+      }
+      if (url.includes('/v2/accounts')) {
+        return { code: 0, data: { data: { accounts: [{ uid: 'u1', pluginEnabled: true }] } } }
+      }
+      return { code: 0 }
+    }
+    await runKeepaliveCycle(
+      [{ id: 'a', email: 'a@x.com', access_token: 'old-at', refresh_token: 'rt', domain: 'workbuddy.cn' }],
+      { keepaliveDays: 0 },
+      () => {},
+      { now: () => NOW, http },
+    )
+    const acctCall = requests.find((r) => r.url.includes('/v2/accounts'))
+    expect(acctCall).toBeDefined()
+    expect(acctCall!.url).toBe('https://www.codebuddy.cn/v2/accounts')
+    expect(acctCall!.method).toBe('GET')
+    expect(acctCall!.hasBody).toBe(false)
+    expect(acctCall!.headers['Authorization']).toBe('Bearer new-at')
+    expect(acctCall!.headers['X-Domain']).toBe('workbuddy.cn')
   })
 })
 
@@ -203,7 +233,7 @@ describe('刷新响应新字段捕获（5.13.2 适配预研）', () => {
     const updates: WbAccount[] = []
     const http = async () => ({
       code: 0,
-      data: { accessToken: 'new-at', sessionState: 'ss-abc123', brandNewField: { x: 1 }, refreshExpiresIn: 1209600 },
+      data: { accessToken: 'new-at', tokenType: 'Bearer', domain: 'workbuddy.cn', sessionState: 'ss-abc123', brandNewField: { x: 1 }, refreshExpiresIn: 1209600 },
     })
     const result = await runKeepaliveCycle(
       [{ id: 'a', email: 'a@x.com', access_token: 'old-at', refresh_token: 'rt' }],
@@ -213,6 +243,8 @@ describe('刷新响应新字段捕获（5.13.2 适配预研）', () => {
     )
     const updated = updates[updates.length - 1]!
     expect(updated['sessionState']).toBe('ss-abc123')
+    expect(updated['domain']).toBe('workbuddy.cn')
+    expect(updated['token_type']).toBe('Bearer')
     expect(updated['access_token']).toBe('new-at')
     const row = result.refreshed[0] as KeepaliveRow & { observedNewKeys?: string[] }
     expect(row.observedNewKeys).toEqual(['brandNewField'])
