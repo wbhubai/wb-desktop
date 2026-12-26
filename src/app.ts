@@ -17,11 +17,11 @@ import {
   type WbAccount,
 } from './core/account.ts'
 import { OAuthFlow } from './core/oauth.ts'
-import { importFromAuthFile } from './core/auth-file.ts'
+import { authFileOwnerUid, importFromAuthFile, readAuthFile } from './core/auth-file.ts'
 import { switchAccount, type SwitchDeps } from './core/switch.ts'
 import { backupAuthFile } from './core/auth-file.ts'
 import { closeWorkbuddy, isWorkbuddyRunning, launchWorkbuddy } from './core/process.ts'
-import { ensureFreshToken, REFRESH_RETRY_DELAY_MS, refreshAccountToken, runKeepaliveCycle, type KeepaliveRow } from './core/refresh.ts'
+import { ensureFreshToken, nativeCadenceShouldRefresh, quarantineBackoffMs, REFRESH_RETRY_DELAY_MS, refreshAccountToken, runKeepaliveCycle, type KeepaliveRow } from './core/refresh.ts'
 import {
   apiBaseFor,
   creditResult,
@@ -71,7 +71,7 @@ import { randomUUID } from 'node:crypto'
 import { fetchHttp, isPlainObject, nowMs } from './core/util.ts'
 import { listAt, recordAt, buildEntry } from './core/error-log.ts'
 import { buildAccountObj, buildAuthObj, writeAccountToAuthFile } from './core/auth-file.ts'
-import { supportsCheckin, supportsTravel } from './core/variant.ts'
+import { supportsCheckin, supportsTravel, WORKBUDDY_API_ENDPOINT } from './core/variant.ts'
 import { AUTH_BACKUP_DIR, dataFile, loadAccounts, currentAccounts, persistAccounts, readConfig, readList, readJson, writeConfig } from './store.ts'
 import { pushLog } from './core/log.ts'
 
@@ -89,7 +89,9 @@ const FREE_PACKAGE_CODES = [
 const CHECKIN_API_AI_PREFIX = '/billing/meter'
 const TRAVEL_PREFIX = '/activity/growth/buddy/travel'
 const GROWTH_BUDDY_BASE = 'https://www.codebuddy.cn/activity/growth/buddy'
-// growth 域（连登/抽奖/旅行）统一走 codebuddy.cn + web 指纹（与猫猫旅行同域）
+// growth 域（连登/抽奖/旅行）统一走 codebuddy.cn + web 指纹（与猫猫旅行同域）。
+// 保留旧域的依据：官方桌面端日志无 activity/growth/* 调用记录（无官方基准可对齐），
+// 且该域每日实证可用；官方客户端的签到/上报走 workbuddy.cn，与此处不同属正常差异。
 const GROWTH_WEB_BASE = 'https://www.codebuddy.cn'
 
 function travelHeaders(account: WbAccount): Record<string, string> {
@@ -141,13 +143,14 @@ async function checkinRequest(account: WbAccount, suffix: string): Promise<Recor
   const candidates = variant === 'ai' ? [`${CHECKIN_API_AI_PREFIX}${suffix}`, `${CHECKIN_PREFIX}${suffix}`] : [`${CHECKIN_PREFIX}${suffix}`]
   let response: Record<string, unknown> = {}
   for (const [index, path] of candidates.entries()) {
-    const url = `${variantOf(account) === 'ai' ? 'https://www.workbuddy.ai' : 'https://www.codebuddy.cn'}${path}`
+    // 签到域与官方客户端一致：官方 net-proxy 日志实证走 www.workbuddy.cn/v2/billing/meter/*（12-25 核对）
+    const url = `${variantOf(account) === 'ai' ? 'https://www.workbuddy.ai' : WORKBUDDY_API_ENDPOINT}${path}`
     response = (await fetchHttp(url, 'POST', {}, buildAuthHeaders(account))) as Record<string, unknown>
     if (isUnauthorized(response) && getStr(account, 'refresh_token')) {
       // 从 store 取最新记录再刷：否则上一轮刷新轮换掉的 refresh_token 会被旧对象覆盖回旧值
       const id = getStr(account, 'id')
       const latest = id ? findAccountIn(currentAccounts(), id) ?? account : account
-      const result = await refreshAccountToken(latest, persistUpdated)
+      const result = await refreshAccountToken(latest, persistUpdated, { trigger: 'checkin', ...REFRESH_SELF_HEAL })
       if (result.ok) response = (await fetchHttp(url, 'POST', {}, buildAuthHeaders(result.account))) as Record<string, unknown>
     }
     const code = response['code']
@@ -160,7 +163,7 @@ async function checkinRequest(account: WbAccount, suffix: string): Promise<Recor
 async function checkinAccount(account: WbAccount): Promise<{ result: string; error?: string; inactive?: boolean }> {
   if (!supportsCheckin(variantOf(account))) return { result: 'skipped', error: 'unsupported_variant' }
   // 接住刷新结果：store 里可能已写入新 token，后续请求必须用最新凭据
-  account = await ensureFreshToken(account, persistUpdated, 24)
+  account = await ensureFreshToken(account, persistUpdated, 24, { ...REFRESH_SELF_HEAL })
   const statusResponse = await checkinRequest(account, '/checkin-activity-status')
   const unsupported = variantOf(account) === 'cn' && (statusResponse['code'] === 404 || statusResponse['code'] === -1)
   const decision = decideFromStatus(statusFromCheckinResponse(statusResponse, unsupported))
@@ -234,7 +237,7 @@ export async function queryCredit(account: WbAccount): Promise<ReturnType<typeof
   if (short) return short
   const now = Date.now()
   const variant = variantOf(account)
-  const refreshed = await ensureFreshToken(account, persistUpdated, 24)
+  const refreshed = await ensureFreshToken(account, persistUpdated, 24, { ...REFRESH_SELF_HEAL })
   const target = findAccountIn(currentAccounts(), getStr(refreshed, 'id') ?? '') ?? refreshed
   const base = apiBaseFor(target)
   const origin = requestOrigin(base)
@@ -282,7 +285,7 @@ export async function queryCredit(account: WbAccount): Promise<ReturnType<typeof
     if (Array.isArray(accounts)) summaries.push(...accounts.filter((entry): entry is Record<string, unknown> => entry !== null && typeof entry === 'object').map((entry) => resourceSummary(entry, now)))
   }
   if (unauthorized && getStr(target, 'refresh_token')) {
-    const result = await refreshAccountToken(target, persistUpdated)
+    const result = await refreshAccountToken(target, persistUpdated, { trigger: 'credits-401', ...REFRESH_SELF_HEAL })
     if (result.ok) return await queryCredit(result.account)
   }
   if (summaries.length === 0) {
@@ -451,7 +454,8 @@ async function reportChatActivity(account: WbAccount): Promise<{ ok: boolean; er
   const now = nowMs()
   const conversationId = `wbdesk-${now}`
   const event = buildChatActivityEvent(uid, conversationId, now)
-  const response = (await fetchHttp(`https://www.codebuddy.cn${REPORT_PATH}`, 'POST', [event], {
+  // 上报域与官方客户端一致：官方 net-proxy 日志实证 https://www.workbuddy.cn/v2/report（12-25 核对）
+  const response = (await fetchHttp(`${WORKBUDDY_API_ENDPOINT}${REPORT_PATH}`, 'POST', [event], {
     ...buildAuthHeaders(account),
     Accept: 'application/json',
     'user-agent': 'WorkBuddy/5.5.2',
@@ -587,35 +591,118 @@ export async function keepaliveDaily(): Promise<void> {
   lastKeepaliveDay = today
   await loadAccounts()
   const config = await readConfig<CheckinConfig>('checkin-config.json', defaultCheckinConfig(false))
-  const result = await runKeepaliveCycle(currentAccounts(), { keepaliveDays: config.keepalive_days }, persistUpdated)
+  const result = await runKeepaliveCycle(currentAccounts(), { keepaliveDays: config.keepalive_days }, persistUpdated, { trigger: 'keepalive', ...REFRESH_SELF_HEAL })
   pushLog('info', '保活完成', result)
   scheduleTransientRetries(result.refreshed)
 }
 
-// 频控类失败的延迟自动重试：每账号一次，重试仍频控则不叠加（下次保活兜底）
+// 失败账号的延迟自动重试（每账号一个 timer，重复调度不叠加）：
+// - transient（频控）：固定 5 分钟，重试仍频控则不再叠加（下次保活兜底）
+// - quarantined（族灭隔离）：按指数退避自动探测，服务端解封即自愈，无需人工重登
 const transientRetryTimers = new Map<string, NodeJS.Timeout>()
+type OfficialRootReader = (variant: 'cn' | 'ai') => Promise<Record<string, unknown> | undefined>
+
+/** 官方 auth 当前持有的 uid 集合：这些账号的 RT 轮换由官方客户端主导，本工具不得自动拿旧副本探测/续期。 */
+async function collectOfficialOwnedUids(accounts: WbAccount[], reader: OfficialRootReader): Promise<Set<string>> {
+  const variants = new Set(accounts.map((acc) => variantOf(acc)))
+  const uids = new Set<string>()
+  for (const variant of variants) {
+    try {
+      const uid = authFileOwnerUid(await reader(variant))
+      if (uid) uids.add(uid)
+    } catch { /* auth 文件读取失败不阻断其它账号 */ }
+  }
+  return uids
+}
+
+function scheduleAccountRetry(id: string, delayMs: number, opts: { skipWhenHealthy?: boolean } = {}): void {
+  if (transientRetryTimers.has(id)) return
+  const t = setTimeout(async () => {
+    transientRetryTimers.delete(id)
+    try {
+      await loadAccounts()
+      // 隔离已被其它路径解除（如手动刷新成功）时跳过——省一次无效轮换
+      if (opts.skipWhenHealthy) {
+        const acc = findAccountIn(currentAccounts(), id)
+        if (acc && acc['needs_relogin'] !== true) return
+        // 官方持有账号不自动探测旧 RT：旧 RT 重用会把官方当前会话族一并吊销
+        if (acc && (await collectOfficialOwnedUids([acc], (v) => readAuthFile(v))).size > 0) {
+          pushLog('info', `隔离自动探测跳过：${getStr(acc, 'nickname') ?? id} 由官方客户端持有会话`)
+          return
+        }
+      }
+      await refreshOne(id)
+    } catch (error: unknown) { pushLog('warn', '自动重试失败', { accountId: id, error: error instanceof Error ? error.message : String(error) }) }
+  }, delayMs)
+  t.unref?.()
+  transientRetryTimers.set(id, t)
+}
+
 function scheduleTransientRetries(rows: KeepaliveRow[]): void {
   for (const row of rows) {
-    if (!row.transient || !row.accountId) continue
-    const id = row.accountId
-    if (transientRetryTimers.has(id)) continue
-    const t = setTimeout(async () => {
-      transientRetryTimers.delete(id)
-      try {
-        await loadAccounts()
-        await refreshOne(id)
-      } catch { pushLog('warn', '频控重试失败', { accountId: id }) }
-    }, REFRESH_RETRY_DELAY_MS)
-    t.unref?.()
-    transientRetryTimers.set(id, t)
+    if (!row.accountId) continue
+    if (row.transient) scheduleAccountRetry(row.accountId, REFRESH_RETRY_DELAY_MS)
+    else if (row.quarantined) scheduleAccountRetry(row.accountId, row.retryDelayMs ?? REFRESH_RETRY_DELAY_MS, { skipWhenHealthy: true })
+  }
+}
+
+/** 重启兜底扫描：隔离重试 timer 是内存态，进程重启即丢——按账本里持久化的
+ * refresh_retry_at 补一次到期探测（15 分钟周期由 loops 注册）。官方持有账号跳过。 */
+export async function quarantineSweep(
+  deps: { readOfficialRoot?: OfficialRootReader } = {},
+): Promise<void> {
+  await loadAccounts()
+  const accounts = [...currentAccounts()]
+  const officialUids = await collectOfficialOwnedUids(accounts, deps.readOfficialRoot ?? ((variant: 'cn' | 'ai') => readAuthFile(variant)))
+  for (const acc of accounts) {
+    if (acc['needs_relogin'] !== true) continue
+    const uid = getStr(acc, 'uid')
+    if (uid && officialUids.has(uid)) continue
+    const retryAt = Number(acc['refresh_retry_at'])
+    if (!Number.isFinite(retryAt) || retryAt > Date.now()) continue
+    const id = getStr(acc, 'id')
+    const who = getStr(acc, 'nickname') ?? id ?? 'unknown'
+    if (!id || transientRetryTimers.has(id)) continue
+    pushLog('info', `隔离探测（重启恢复调度）：${who}`)
+    await refreshOne(id).catch(() => {})
+  }
+}
+
+// ------------------------------------------------- 原生节奏续期（方案 C）
+
+/** 原生节奏续期（每 25 分钟由 loops 调用）：模仿官方桌面客户端「25 分钟刷新保鲜」
+ * 的会话维持方式。品牌 UA 由 buildAuthHeaders 注入；族灭/频控退避由
+ * refresh_retry_at + 隔离自愈（quarantineSweep）接管，本循环跳过退避期账号。
+ * 独占刷新权保护：官方 auth 文件当前持有的 uid 一律跳过（官方客户端自带 25 分钟/
+ * 用户活跃/业务 401 刷新，即使它此刻未在运行，保存的会话下次启动也会继续使用该族
+ * token）；其余未共享给官方客户端的账号照常 25 分钟续期。 */
+export async function nativeCadenceRefresh(
+  deps: { readOfficialRoot?: OfficialRootReader } = {},
+): Promise<void> {
+  await loadAccounts()
+  const accounts = [...currentAccounts()]
+  const officialUids = await collectOfficialOwnedUids(accounts, deps.readOfficialRoot ?? ((variant: 'cn' | 'ai') => readAuthFile(variant)))
+  for (const acc of accounts) {
+    if (!nativeCadenceShouldRefresh(acc, Date.now(), officialUids)) continue
+    const result = await refreshAccountToken(acc, persistUpdated, { trigger: 'native', ...REFRESH_SELF_HEAL })
+    if (!result.ok && !result.transient && !result.quarantined) {
+      pushLog('warn', `原生节奏续期失败：${getStr(acc, 'nickname') ?? getStr(acc, 'id') ?? '?'}——${result.error ?? '未知原因'}`)
+    }
   }
 }
 
 // ---------------------------------------------------------- account ops
 
+/** 刷新统一注入：族灭（12153 revoked）时先认领官方客户端 auth 文件里的更新副本再判死 */
+const REFRESH_SELF_HEAL = { readOfficialCredentials: importFromAuthFile }
+
 async function persistUpdated(updated: WbAccount): Promise<void> {
-  const index = currentAccounts().findIndex((entry) => getStr(entry, 'id') === getStr(updated, 'id'))
-  if (index >= 0) currentAccounts()[index] = updated
+  const accounts = currentAccounts()
+  const existed = accounts.some((entry) => getStr(entry, 'id') === getStr(updated, 'id'))
+  // miss 必须追加落盘而非静默跳过：服务端可能已完成 RT 轮换，丢掉新 token 会让
+  // 磁盘 refresh_token 作废 → 后续刷新必然 revoked（与 gateway 401 回调同款防线）
+  upsertAccountIn(accounts, updated)
+  if (!existed) pushLog('warn', '刷新写回：账号不在内存账本中，已追加新记录后落盘')
   await persistAccounts()
 }
 
@@ -646,10 +733,12 @@ export async function refreshOne(accountId: string): Promise<unknown> {
   const account = findAccountIn(currentAccounts(), accountId)
   if (!account) throw new Error('账号不存在')
   const who = getStr(account, 'nickname') || getStr(account, 'email') || accountId
-  const result = await refreshAccountToken(account, persistUpdated)
+  const result = await refreshAccountToken(account, persistUpdated, { trigger: 'manual', ...REFRESH_SELF_HEAL })
   if (!result.ok) {
     // 失败必须进日志环：2026-12-21/22 会话被踢事件排查时日志环 0 条刷新记录，拖慢定位
     pushLog(result.transient ? 'warn' : 'error', `刷新失败：${who}——${result.error ?? '未知原因'}${result.transient ? '（5 分钟后自动重试一次）' : ''}`)
+    // 族灭隔离：按指数退避登记自动探测，服务端解封即自愈（与保活行调度共用每账号单 timer）
+    if (result.quarantined) scheduleAccountRetry(accountId, result.retryDelayMs ?? quarantineBackoffMs(1), { skipWhenHealthy: true })
   } else if (result.observedNewKeys?.length) {
     pushLog('info', `刷新响应出现新字段：${who} → ${result.observedNewKeys.join(', ')}（5.13.2 适配观察，仅键名）`)
   }

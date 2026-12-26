@@ -223,7 +223,7 @@ describe('official WorkBuddy 5.13.2 gateway identity', () => {
     expect(headers['X-IDE-Version']).toBe('5.13.2')
     expect(headers['X-Private-Data']).toBe('true')
     expect(headers['User-Agent']).toBe('WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0')
-    expect(headers['X-Domain']).toBe('workbuddy.cn')
+    expect(headers['X-Domain']).toBe('www.workbuddy.cn')
     expect(headers['X-Conversation-ID']).toBe('conv-a')
     expect(headers['X-Conversation-Request-ID']).toBe('req-a')
     expect(headers['acp-connection-id']).toBe('acp-a')

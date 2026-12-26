@@ -14,6 +14,7 @@ import {
   variantOf,
   type WbAccount,
 } from './account.ts'
+import { buildWorkbuddyBrandUserAgent } from './variant.ts'
 
 const NOW = 1_700_000_000_000
 const HOUR = 3_600_000
@@ -236,15 +237,17 @@ describe('auth headers', () => {
       access_token: 'tok',
       uid: 'u1',
       enterpriseId: 'e1',
-      domain: 'www.codebuddy.cn',
+      domain: 'www.workbuddy.cn',
     })
     expect(headers['Authorization']).toBe('Bearer tok')
     expect(headers['X-User-Id']).toBe('u1')
     expect(headers['X-Enterprise-Id']).toBe('e1')
     expect(headers['X-Tenant-Id']).toBe('e1')
-    expect(headers['X-Domain']).toBe('www.codebuddy.cn')
+    expect(headers['X-Domain']).toBe('www.workbuddy.cn')
     expect(headers['Accept']).toBe('application/json')
+    expect(headers['User-Agent']).toContain('WorkBuddy/')
     const minimal = buildAuthHeaders({ access_token: 'tok' })
-    expect(Object.keys(minimal)).toEqual(['Authorization', 'Accept', 'Content-Type'])
+    expect(Object.keys(minimal)).toEqual(['Authorization', 'Accept', 'Content-Type', 'User-Agent'])
+    expect(minimal['User-Agent']).toBe(buildWorkbuddyBrandUserAgent())
   })
 })

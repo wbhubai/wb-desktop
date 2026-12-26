@@ -63,9 +63,9 @@ describe('flow urls', () => {
   it('follow the initiating variant', () => {
     const flow = new OAuthFlow(async () => ({}))
     const cn = flow.oauthUrls('cn')
-    expect(cn.state).toBe('https://www.codebuddy.cn/v2/plugin/auth/state?platform=workbuddy')
-    expect(cn.token).toBe('https://www.codebuddy.cn/v2/plugin/auth/token')
-    expect(cn.account).toBe('https://www.codebuddy.cn/v2/plugin/login/account')
+    expect(cn.state).toBe('https://www.workbuddy.cn/v2/plugin/auth/state?platform=workbuddy')
+    expect(cn.token).toBe('https://www.workbuddy.cn/v2/plugin/auth/token')
+    expect(cn.account).toBe('https://www.workbuddy.cn/v2/plugin/login/account')
     const ai = flow.oauthUrls('ai')
     expect(ai.state).toBe('https://www.workbuddy.ai/v2/plugin/auth/state?platform=workbuddy-ai')
     expect(ai.account).toBe('https://www.workbuddy.ai/v2/plugin/login/account')
@@ -139,5 +139,40 @@ describe('oauth state machine', () => {
     // repeated polls see the same error
     const again = await flow.oauthPoll(start.loginId)
     expect(again.error).toContain('档位不符')
+  })
+  it('concurrent polls for the same loginId never duplicate token consumption', async () => {
+    let tokenCalls = 0
+    let profileCalls = 0
+    let saveCalls = 0
+    const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+    const http: HttpFetcher = async (url) => {
+      if (url.includes('/auth/state')) return { code: 0, data: { state: 'st-race' } }
+      if (url.includes('/auth/token')) {
+        tokenCalls++
+        await delay(30)
+        return { code: 0, data: { accessToken: 'at-once', refreshToken: 'rt-once', domain: 'www.workbuddy.cn' } }
+      }
+      if (url.includes('/login/account')) {
+        profileCalls++
+        await delay(30)
+        return { code: 0, data: { uid: 'u-race', nickname: '131' } }
+      }
+      throw new Error('unexpected ' + url)
+    }
+    const flow = new OAuthFlow(async (account) => {
+      saveCalls++
+      await delay(20)
+      return { id: 'saved', token: account.access_token }
+    }, { http })
+    const start = await flow.oauthStart('cn')
+    const results = await Promise.all([flow.oauthPoll(start.loginId), flow.oauthPoll(start.loginId), flow.oauthPoll(start.loginId)])
+    expect(results.every((r) => r.done && !r.error)).toBe(true)
+    expect(tokenCalls).toBe(1)
+    expect(profileCalls).toBe(1)
+    expect(saveCalls).toBe(1)
+    // 完成后再轮询也不重新请求 token
+    const after = await flow.oauthPoll(start.loginId)
+    expect(after.result).toEqual({ id: 'saved', token: 'at-once' })
+    expect(tokenCalls).toBe(1)
   })
 })

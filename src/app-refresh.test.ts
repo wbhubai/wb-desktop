@@ -66,4 +66,46 @@ describe('refreshOne 日志', () => {
     expect(hit).toBeDefined()
     expect(String(hit!.message)).toContain('brandNewField')
   })
+
+  it('原生节奏续期跳过官方 auth 持有的 uid，只轮换未与官方共享的账号', async () => {
+    vi.resetModules()
+    const store = await import('./store.ts')
+    await mkdir(store.DATA_DIR, { recursive: true })
+    await writeFile(store.dataFile('accounts.json'), JSON.stringify([
+      { id: 'acc-owned', uid: 'u-official', nickname: '官方占用', access_token: 'at1', refresh_token: 'rt-owned', variant: 'cn' },
+      { id: 'acc-free', uid: 'u-free', nickname: '独立账号', access_token: 'at2', refresh_token: 'rt-free', variant: 'cn' },
+    ]))
+    const refreshedRts: string[] = []
+    vi.stubGlobal('fetch', (async (input: unknown, init?: RequestInit) => {
+      if (String(input).endsWith('/v2/accounts')) return new Response(JSON.stringify({ code: 0, data: [] }), { status: 200 })
+      const headers = Object.fromEntries(Object.entries((init?.headers ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v]))
+      const rt = String(headers['x-refresh-token'] ?? '')
+      refreshedRts.push(rt)
+      return new Response(JSON.stringify({ code: 0, data: { accessToken: `at-${rt}`, refreshToken: `rt2-${rt}`, expiresIn: 3600 } }), { status: 200 })
+    }) as typeof fetch)
+    const { nativeCadenceRefresh } = await import('./app.ts')
+    await nativeCadenceRefresh({ readOfficialRoot: async () => ({ account: { uid: 'u-official' } }) })
+    expect(refreshedRts).toEqual(['rt-free'])
+  })
+
+  it('隔离到期兜底扫描跳过官方持有的账号（防止旧 RT 重用吊销官方会话族）', async () => {
+    vi.resetModules()
+    const store = await import('./store.ts')
+    await mkdir(store.DATA_DIR, { recursive: true })
+    await writeFile(store.dataFile('accounts.json'), JSON.stringify([
+      { id: 'acc-q1', uid: 'u-official', nickname: '官方隔离账号', access_token: 'at1', refresh_token: 'rt-q1', variant: 'cn', needs_relogin: true, refresh_retry_at: Date.now() - 1000 },
+      { id: 'acc-q2', uid: 'u-free', nickname: '独立隔离账号', access_token: 'at2', refresh_token: 'rt-q2', variant: 'cn', needs_relogin: true, refresh_retry_at: Date.now() - 1000 },
+    ]))
+    const refreshedRts: string[] = []
+    vi.stubGlobal('fetch', (async (input: unknown, init?: RequestInit) => {
+      if (String(input).endsWith('/v2/accounts')) return new Response(JSON.stringify({ code: 0, data: [] }), { status: 200 })
+      const headers = Object.fromEntries(Object.entries((init?.headers ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v]))
+      const rt = String(headers['x-refresh-token'] ?? '')
+      refreshedRts.push(rt)
+      return new Response(JSON.stringify({ code: 0, data: { accessToken: `at-${rt}`, refreshToken: `rt2-${rt}`, expiresIn: 3600 } }), { status: 200 })
+    }) as typeof fetch)
+    const { quarantineSweep } = await import('./app.ts')
+    await quarantineSweep({ readOfficialRoot: async () => ({ account: { uid: 'u-official' } }) })
+    expect(refreshedRts).toEqual(['rt-q2'])
+  })
 })

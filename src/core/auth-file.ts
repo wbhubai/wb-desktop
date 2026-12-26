@@ -15,6 +15,7 @@ import {
   authFilePathAt,
   backupFileName,
   currentHostOs,
+  migratedAuthFilePathAt,
   type HostOs,
   type WbVariant,
 } from './variant.ts'
@@ -53,17 +54,34 @@ export function homeDir(): string {
   return os.homedir()
 }
 
+/**
+ * 解析官方实际使用的 auth 文件：5.13.x 已迁移到 ~/.workbuddy/auth/，旧
+ * CodeBuddyExtension 路径会残留数月不更新的加密旧文件（2026-12-25 实测旧文件停在
+ * 12-15，而官方当前会话每 25 分钟写新路径）。新路径存在优先用新路径；仅旧路径存在时
+ * 回退旧路径；两者都不存在（首次写入）默认写新路径。
+ */
 export function authFilePath(variant: WbVariant, home = homeDir(), os: HostOs = currentHostOs()): string {
-  return authFilePathAt(home, os, variant)
+  const migrated = migratedAuthFilePathAt(home, variant)
+  if (existsSync(migrated)) return migrated
+  const legacy = authFilePathAt(home, os, variant)
+  if (existsSync(legacy)) return legacy
+  return migrated
 }
 
 // ------------------------------------------------------------------ import
+
+/** 从 auth 文件根对象提取属主 uid（uid 字段不加密，信封态会话同样可读）。 */
+export function authFileOwnerUid(root: Record<string, unknown> | undefined): string | undefined {
+  if (!root) return undefined
+  const accountObj = isPlainObject(root['account']) ? root['account'] : {}
+  return firstStr(root['uid'], accountObj['uid'], accountObj['id'])
+}
 
 export function importedAccountFromRoot(root: Record<string, unknown>, variant: WbVariant, at = nowMs()): WbAccount | undefined {
   const accountObj = isPlainObject(root['account']) ? root['account'] : {}
   const authObj = isPlainObject(root['auth']) ? root['auth'] : {}
 
-  const uid = firstStr(root['uid'], accountObj['uid'], accountObj['id']) ?? null
+  const uid = authFileOwnerUid(root) ?? null
   const nickname =
     firstSecret(root['nickname'], root['name'], accountObj['nickname'], accountObj['label']) ?? null
   const email = firstStr(root['email'], accountObj['email'], authObj['email']) ?? null

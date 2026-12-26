@@ -19,7 +19,10 @@ export function defaultCheckinConfig(legacyUsageTrace = false): CheckinConfig {
     excluded_account_ids: [],
     checkin_start: '',
     checkin_end: '',
-    keepalive_days: 0,
+    // 保活窗口（天）：0=每周期(6h)无条件刷新；N=仅剩 N 天内到期才刷新。0 的原始动机是防
+    // 服务端清理闲置刷新会话，但 2026-12-24 实测会话闲置 12h 仍健康，且高频刷新会放大与
+    // 其它会话副本（官方客户端/浏览器登录页）的轮换碰撞窗口 → 默认改 7。
+    keepalive_days: 7,
   }
 }
 

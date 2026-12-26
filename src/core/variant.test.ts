@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   authFilePathAt,
+  migratedAuthFilePathAt,
   backupFileName,
   codebuddyDomainFor,
   dataRootAt,
@@ -46,7 +47,7 @@ describe('variant from account', () => {
 
 describe('variant tables', () => {
   it('network and identity differ by variant', () => {
-    expect(variantApiEndpoint('cn')).toBe('https://www.codebuddy.cn')
+    expect(variantApiEndpoint('cn')).toBe('https://www.workbuddy.cn')
     expect(variantApiEndpoint('ai')).toBe('https://www.workbuddy.ai')
     expect(variantApiPrefix('cn')).toBe('/v2/plugin')
     expect(variantApiPrefix('ai')).toBe('/v2/plugin')
@@ -93,13 +94,14 @@ describe('variant tables', () => {
     expect(variantMatchesDomain('ai', '   ')).toBe(true)
   })
 
-  it('codebuddy domain normalizes workbuddy product domains', () => {
-    expect(codebuddyDomainFor('', 'cn')).toBe('www.codebuddy.cn')
+  it('codebuddy domain normalizes workbuddy product domains to official auth domain', () => {
+    expect(codebuddyDomainFor('', 'cn')).toBe('www.workbuddy.cn')
     expect(codebuddyDomainFor(null, 'ai')).toBe('www.codebuddy.ai')
-    expect(codebuddyDomainFor('www.workbuddy.cn', 'cn')).toBe('www.codebuddy.cn')
-    expect(codebuddyDomainFor('workbuddy.cn', 'cn')).toBe('www.codebuddy.cn')
+    expect(codebuddyDomainFor('www.workbuddy.cn', 'cn')).toBe('www.workbuddy.cn')
+    expect(codebuddyDomainFor('workbuddy.cn', 'cn')).toBe('www.workbuddy.cn')
     expect(codebuddyDomainFor('www.workbuddy.ai', 'ai')).toBe('www.codebuddy.ai')
-    expect(codebuddyDomainFor('www.codebuddy.cn', 'cn')).toBe('www.codebuddy.cn')
+    expect(codebuddyDomainFor('www.codebuddy.cn', 'cn')).toBe('www.workbuddy.cn')
+    expect(codebuddyDomainFor('codebuddy.cn', 'cn')).toBe('www.workbuddy.cn')
     expect(codebuddyDomainFor('corp.example.com', 'cn')).toBe('corp.example.com')
     expect(codebuddyDomainFor('tencent.sso.codebuddy.cn', 'cn')).toBe('tencent.sso.codebuddy.cn')
   })
@@ -128,6 +130,10 @@ describe('paths', () => {
   it('backup file names are distinguishable per variant', () => {
     expect(backupFileName('cn', '2026-09-15T00-00-00Z')).toBe('workbuddy-desktop.2026-09-15T00-00-00Z.info')
     expect(backupFileName('ai', '2026-09-15T00-00-00Z')).toBe('workbuddy-desktop-ai.2026-09-15T00-00-00Z.info')
+  })
+  it('migrated auth path lives under .workbuddy/auth (5.13.x layout)', () => {
+    expect(migratedAuthFilePathAt(home, 'cn')).toBe('/home/u/.workbuddy/auth/workbuddy-desktop.info')
+    expect(migratedAuthFilePathAt(home, 'ai')).toBe('/home/u/.workbuddy-ai/auth/workbuddy-desktop-ai.info')
   })
   it('data roots are distinguishable', () => {
     expect(dataRootAt(home, 'cn')).toBe('/home/u/.workbuddy')

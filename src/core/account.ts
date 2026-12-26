@@ -4,7 +4,7 @@
  * auth-header construction. Records are dynamic JSON objects; field names ARE
  * the model, exactly like the Rust original.
  */
-import { variantFromAccount, type WbVariant } from './variant.ts'
+import { buildWorkbuddyBrandUserAgent, codebuddyDomainFor, variantFromAccount, type WbVariant } from './variant.ts'
 import { isPlainObject, nowMs, normTs } from './util.ts'
 
 export type WbAccount = Record<string, unknown>
@@ -80,6 +80,10 @@ export function buildAuthHeaders(account: WbAccount): Record<string, string> {
     Authorization: `Bearer ${typeof account['access_token'] === 'string' ? account['access_token'] : ''}`,
     Accept: 'application/json',
     'Content-Type': 'application/json',
+    // 官方 HTTP 层全局默认 UA（官方 server.js buildWorkbuddyBrandUserAgent）。裸 UA
+    // （undici fetch 默认不发 UA）的刷新/业务请求会被 idsvc 风控识别为非官方客户端，
+    // 累计作废会话（12-24/25 族灭实案的核心缺失，逐字段核对官方源码定位）
+    'User-Agent': buildWorkbuddyBrandUserAgent(),
   }
   const uid = getStr(account, 'uid')
   if (uid) headers['X-User-Id'] = uid
@@ -89,7 +93,7 @@ export function buildAuthHeaders(account: WbAccount): Record<string, string> {
     headers['X-Tenant-Id'] = enterpriseId
   }
   const domain = getStr(account, 'domain')
-  if (domain) headers['X-Domain'] = domain
+  if (domain) headers['X-Domain'] = codebuddyDomainFor(domain, variantFromAccount(account))
   return headers
 }
 

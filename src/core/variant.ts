@@ -10,12 +10,27 @@ export const ALL_VARIANTS: readonly WbVariant[] = ['cn', 'ai']
 const AI_API_ENDPOINT = 'https://www.workbuddy.ai'
 const AI_OAUTH_PLATFORM = 'workbuddy-ai'
 const AI_DOMAIN_SUFFIX = '.workbuddy.ai'
-export const WORKBUDDY_API_ENDPOINT = 'https://www.codebuddy.cn'
+// 官方 WorkBuddy 5.13.2 的 product.endpoint 与 auth.domain 均为 www.workbuddy.cn
+// （实测 product.json endpoint 与 ~/.workbuddy/auth/workbuddy-desktop.info auth.domain）；
+// 旧版 wbs 使用的 www.codebuddy.cn 是 CodeBuddy 域，跨域登录/刷新再在 workbuddy.cn 消耗
+// 且携带不一致的 X-Domain 会触发 idsvc 风控作废会话。
+export const WORKBUDDY_API_ENDPOINT = 'https://www.workbuddy.cn'
 export const WORKBUDDY_API_PREFIX = '/v2/plugin'
 export const WORKBUDDY_PLATFORM = 'workbuddy'
+
+/** 官方桌面客户端当前版本：chat/刷新/业务请求的身份 UA 与 IDE 头取值来源（随官方发版同步） */
+export const OFFICIAL_WB_APP_VERSION = '5.13.2'
+export const OFFICIAL_WB_CLI_VERSION = '2.185.0'
+
+/** 官方 HTTP 层全局默认 UA（官方 server.js buildWorkbuddyBrandUserAgent）。所有 wb API
+ * 请求必须携带——裸 UA（undici fetch 默认不发 UA）的刷新/业务请求会被 idsvc 风控
+ * 识别为非官方客户端，累计作废会话（2026-12-25 对照官方源码确认的缺失）。 */
+export function buildWorkbuddyBrandUserAgent(): string {
+  return `WorkBuddy/${OFFICIAL_WB_APP_VERSION} WorkBuddy/${OFFICIAL_WB_APP_VERSION} CLI/${OFFICIAL_WB_CLI_VERSION}`
+}
 export const CHECKIN_API_PREFIX = '/v2/billing/meter'
 
-const CN_CODEBUDDY_DOMAIN = 'www.codebuddy.cn'
+const CN_CODEBUDDY_DOMAIN = 'www.workbuddy.cn'
 const AI_CODEBUDDY_DOMAIN = 'www.codebuddy.ai'
 const CN_AUTH_FILE_NAME = 'workbuddy-desktop.info'
 const AI_AUTH_FILE_NAME = 'workbuddy-desktop-ai.info'
@@ -107,6 +122,11 @@ export function authFilePathAt(home: string, os: HostOs, variant: WbVariant): st
   return joinPath(authFileDirAt(home, os), authFileName(variant))
 }
 
+/** 官方 5.13.x 迁移后的会话文件路径（~/.workbuddy/auth/...；ai 对应 ~/.workbuddy-ai/auth/...）。 */
+export function migratedAuthFilePathAt(home: string, variant: WbVariant): string {
+  return joinPath(joinPath(dataRootAt(home, variant), 'auth'), authFileName(variant))
+}
+
 export function backupFileName(variant: WbVariant, ts: string): string {
   const stem = authFileName(variant).replace(/\.info$/, '')
   return `${stem}.${ts}.info`
@@ -149,13 +169,14 @@ export const supportsTravel = (variant: WbVariant): boolean => variant === 'cn'
 export const supportsCheckin = (variant: WbVariant): boolean => variant === 'cn'
 
 /**
- * Maps WorkBuddy product domains onto the CodeBuddy SSO domain; everything
- * else (corporate / already-codebuddy) passes through unchanged.
+ * Normalizes WorkBuddy cn product/legacy domains to official auth domain www.workbuddy.cn
+ * (including legacy codebuddy.cn X-Domain from older builds); corporate SSO domains
+ * pass through unchanged. AI variant keeps its own codebuddy domain convention.
  */
 export function codebuddyDomainFor(domain: string | null | undefined, variant: WbVariant): string {
   const value = (domain ?? '').trim().toLowerCase()
   if (!value) return variantCodebuddyDomain(variant)
-  if (value === 'www.workbuddy.cn' || value === 'workbuddy.cn') return CN_CODEBUDDY_DOMAIN
+  if (value === 'www.workbuddy.cn' || value === 'workbuddy.cn' || value === 'www.codebuddy.cn' || value === 'codebuddy.cn') return CN_CODEBUDDY_DOMAIN
   if (value === 'www.workbuddy.ai' || value === 'workbuddy.ai') return AI_CODEBUDDY_DOMAIN
   return value
 }

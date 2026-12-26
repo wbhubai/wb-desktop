@@ -4,6 +4,7 @@
  * the INITIATING variant; poll must reuse the variant stored at start.
  */
 import { buildAuthHeaders, getStr, isEnvelope, upsertCollectedAccount, type WbAccount } from './account.ts'
+import { buildWorkbuddyBrandUserAgent } from './variant.ts'
 import { isPlainObject, nowMs, nowSecs } from './util.ts'
 import {
   variantApiEndpoint,
@@ -14,10 +15,12 @@ import {
 } from './variant.ts'
 import type { HttpEnvelope, HttpFetcher } from './util.ts'
 import { fetchHttp } from './util.ts'
+import { getDeviceTokenHeaders } from './device-token.ts'
 
 export interface OAuthDeps {
   http?: HttpFetcher
   now?: () => number
+  deviceTokenHeaders?: (url: string) => Promise<Record<string, string>>
 }
 
 export interface OAuthStartResult {
@@ -132,14 +135,18 @@ function fromExpiresIn(record: Record<string, unknown>, camel: string, snake: st
 /** Own-state store (mirrors the Rust in-memory OAUTH_STATES map). */
 export class OAuthFlow {
   private readonly states = new Map<string, OAuthInfo>()
+  /** 同一 loginId 的在途轮询 Promise：防止轮询间隔小于接口耗时并发重复消费同一 state */
+  private readonly inflight = new Map<string, Promise<OAuthPollResult>>()
   private readonly http: HttpFetcher
   private readonly now: () => number
   private readonly saveAccount: (collected: WbAccount) => Promise<Record<string, unknown>>
+  private readonly deviceTokenHeaders: (url: string) => Promise<Record<string, string>>
 
   constructor(saveAccount: (collected: WbAccount) => Promise<Record<string, unknown>>, deps: OAuthDeps = {}) {
     this.http = deps.http ?? fetchHttp
     this.now = deps.now ?? nowSecs
     this.saveAccount = saveAccount
+    this.deviceTokenHeaders = deps.deviceTokenHeaders ?? getDeviceTokenHeaders
   }
 
   oauthUrls(variant: WbVariant) {
@@ -156,7 +163,8 @@ export class OAuthFlow {
   async oauthStart(variant: WbVariant): Promise<OAuthStartResult> {
     const loginId = `wb_${crypto.randomUUID().replace(/-/g, '')}`
     const urls = this.oauthUrls(variant)
-    const response = await this.http(urls.state, 'POST', {})
+    const stateHeaders = { 'User-Agent': buildWorkbuddyBrandUserAgent(), ...(await this.deviceTokenHeaders(urls.state)) }
+    const response = await this.http(urls.state, 'POST', {}, stateHeaders)
     const data = dataOf(response)
     const state = str(data['state'])
     if (!state) {
@@ -168,7 +176,17 @@ export class OAuthFlow {
     return { loginId, verificationUri: authUrl, expiresIn: OAUTH_TIMEOUT_SECS }
   }
 
-  async oauthPoll(loginId: string): Promise<OAuthPollResult> {
+  oauthPoll(loginId: string): Promise<OAuthPollResult> {
+    const pending = this.inflight.get(loginId)
+    if (pending) return pending
+    const run = this.runOAuthPoll(loginId).finally(() => {
+      if (this.inflight.get(loginId) === run) this.inflight.delete(loginId)
+    })
+    this.inflight.set(loginId, run)
+    return run
+  }
+
+  private async runOAuthPoll(loginId: string): Promise<OAuthPollResult> {
     const info = this.states.get(loginId)
     if (!info) return { done: true, error: '登录请求不存在' }
     if (info.done) return { done: true, result: info.result, error: info.error }
@@ -178,12 +196,16 @@ export class OAuthFlow {
       return { done: true, error: info.error }
     }
     const urls = this.oauthUrls(info.variant)
-    const tokenResponse = await this.http(`${urls.token}?state=${encodeURIComponent(info.state)}`, 'GET')
+    const tokenUrl = `${urls.token}?state=${encodeURIComponent(info.state)}`
+    const deviceHeaders = { 'User-Agent': buildWorkbuddyBrandUserAgent(), ...(await this.deviceTokenHeaders(tokenUrl)) }
+    const tokenResponse = await this.http(tokenUrl, 'GET', undefined, deviceHeaders)
     const code = codeOf(tokenResponse)
     if (code !== 0 && code !== 200) return { done: false }
     const tokenData = dataOf(tokenResponse)
     const accessToken = str(tokenData['accessToken'] ?? tokenData['access_token'])
     if (!accessToken) return { done: false }
+    // 拿到 token 即把本轮标为终态（结果字段随后补齐），杜绝在 profile/save 阶段再次被并发进入
+    info.done = true
     const domain = str(tokenData['domain'])
     if (!variantMatchesDomain(info.variant, domain)) {
       info.done = true

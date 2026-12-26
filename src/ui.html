@@ -477,28 +477,41 @@ function showOpLogDetail(i) {
 let wbLoginId = null, wbTimer = null;
 async function wbLogin() {
   // 重复点击会覆盖 wbTimer 且旧轮询永远停不下来（每 2.5s 刷一次页面，冲掉未保存的编辑）
-  if (wbTimer) clearInterval(wbTimer);
+  if (wbTimer && wbTimer.stop) wbTimer.stop();
   const variant = document.getElementById('wbVariant').value;
   const start = await api('/login/start', 'POST', { variant });
   document.getElementById('wbLoginState').innerHTML = '<a target="_blank" href="' + esc(start.verificationUri) + '">打开授权页</a>';
   const loginId = start.loginId;
   wbLoginId = loginId;
-  const timer = setInterval(async () => {
+  // 上一次轮询完成后再排下一次：避免 setInterval 在上一次请求未结束时并发重复请求 /login/poll
+  const state = { stopped: false, id: 0 };
+  const stop = () => {
+    state.stopped = true;
+    clearTimeout(state.id);
+    if (wbTimer === state) wbTimer = null;
+  };
+  state.stop = stop;
+  wbTimer = state;
+  const tick = async () => {
+    if (state.stopped) return;
     try {
       const poll = await api('/login/poll?loginId=' + encodeURIComponent(loginId));
+      if (state.stopped) return;
       if (poll.done) {
-        clearInterval(timer);
-        if (wbTimer === timer) wbTimer = null;
+        stop();
         document.getElementById('wbLoginState').textContent = poll.error ? ('失败: ' + poll.error) : '成功！';
         loadWb();
+        return;
       }
     } catch (e) {
-      clearInterval(timer);
-      if (wbTimer === timer) wbTimer = null;
+      if (state.stopped) return;
+      stop();
       document.getElementById('wbLoginState').textContent = '轮询失败: ' + (e && e.message ? e.message : e);
+      return;
     }
-  }, 2500);
-  wbTimer = timer;
+    if (!state.stopped) state.id = setTimeout(tick, 2500);
+  };
+  tick();
 }
 function metaRow(a) {
   const exp = a.expiresAt ? new Date(a.expiresAt).toLocaleString() : '—';

@@ -33,6 +33,7 @@ declare const __UI_HTML__: string | undefined
 declare const __APP_VERSION__: string | undefined
 import { activeGatewayAccount, disableKilo, disableZai, fetchZaiQuota, gatewayConfig, handleGateway, maskSecret, probeModel, recentUsage, refreshRemoteRules, saveGatewayConfig, syncKiloModels, syncModelCatalog, syncZaiModels, usageSummary, type ModelInfo, type ZaiQuota } from './gateway.ts'
 import { startBackgroundLoops } from './loops.ts'
+import { getTraceFile, loadTracesFromDisk, recentTraces, setTraceFile } from './core/trace.ts'
 
 const startedAt = Date.now()
 let controlPort = 0
@@ -304,6 +305,10 @@ export async function handle(req: IncomingMessage, res: ServerResponse): Promise
     if (route === '/logs' && method === 'GET') {
       return replyJson(res, 200, { logs: recentLogs() })
     }
+    if (route === '/trace' && method === 'GET') {
+      // 结构化追踪（已强制脱敏）：401 现场、refresh/激活完整响应、耗时、trigger 来源
+      return replyJson(res, 200, { traces: recentTraces(), file: getTraceFile() })
+    }
     return replyJson(res, 404, { error: `unknown path: ${route}` })
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
@@ -374,6 +379,9 @@ export async function startLanGateway(port: number, host: string): Promise<void>
 
 export async function startServer(port: number): Promise<void> {
   controlPort = port
+  // trace 落盘路径注入 + 从磁盘恢复历史（重启不丢现场，这是定位 401 的前提）
+  setTraceFile(dataFile('trace.jsonl'))
+  await loadTracesFromDisk().catch(() => {})
   await new Promise<void>((resolve, reject) => {
     const server = createServer((req, res) => void handle(req, res))
     server.on('error', reject)

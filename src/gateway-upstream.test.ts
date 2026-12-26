@@ -444,3 +444,63 @@ describe('网关 401 刷新链路可观测性（回归缺陷 3）', () => {
     expect(messages.some((m) => m.includes('网关 401 刷新后重试'))).toBe(true)
   })
 })
+
+describe('trace 集成：401 现场必须留痕（P0 可观测性）', () => {
+  it('401 时记录上游响应体/响应头键名/请求头键名/token 新鲜度/关联 ID，且不含凭据', async () => {
+    const store = path.join(home, '.wb-hub')
+    await mkdir(store, { recursive: true })
+    await writeFile(path.join(store, 'accounts.json'), JSON.stringify([
+      { id: 'a1', email: 'a1@x.com', uid: 'u1', access_token: 'old-at', refresh_token: 'old-rt', variant: 'cn', domain: 'workbuddy.cn', refreshedAt: Date.now() - 7200_000 },
+    ]))
+    await writeFile(path.join(store, 'gateway.json'), JSON.stringify({
+      virtualKey: 'test-key', models: ['glm-5.3-flash'], thinking: 'default', activeAccountId: 'a1',
+    }))
+    const { upstreamCall } = await importGateway()
+    const storeMod = await import('./store.ts')
+    await storeMod.loadAccounts()
+    const traceMod = await import('./core/trace.ts')
+    traceMod.clearTraces()
+    traceMod.setTraceFile('')
+
+    vi.stubGlobal('fetch', (async (input: unknown, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input)
+      if (url.includes('/auth/token/refresh')) {
+        // 刷新也失败（revoked）——复现真实场景
+        return new Response(JSON.stringify({ code: 12153, message: 'refresh token failed:idsvc token: invalid_grant: refresh token revoked (http 401)' }), { status: 200 })
+      }
+      if (url.includes('/v2/accounts')) return new Response(JSON.stringify({ code: 0, data: { data: { accounts: [] } } }), { status: 200 })
+      return new Response('<html><head><title>401 Authorization Required</title></head><body>openresty</body></html>', { status: 401 })
+    }) as typeof fetch)
+
+    await upstreamCall(
+      { id: 'a1', email: 'a1@x.com', uid: 'u1', access_token: 'old-at', refresh_token: 'old-rt', variant: 'cn', domain: 'workbuddy.cn', refreshedAt: Date.now() - 7200_000 },
+      { model: 'glm-5.3-flash' },
+    )
+
+    const traces = traceMod.recentTraces()
+    const rejected = traces.find((t) => t.category === 'gateway-401' && t.event === 'upstream-rejected')
+    expect(rejected).toBeDefined()
+    // P0 关键字段
+    expect(rejected!.status).toBe(401)
+    expect(rejected!.upstreamBody).toContain('401 Authorization Required')
+    expect(rejected!.upstreamHeaderNames).toContain('content-type')
+    expect(rejected!.requestHeaderNames).toContain('authorization') // 只有键名
+    expect(rejected!.requestHeaderNames).toContain('x-ide-type')
+    expect(rejected!.correlationId).toMatch(/^[0-9a-f-]{36}$/)
+    expect(rejected!.tokenAgeSec).toBeGreaterThan(7000) // 约 2 小时前刷新
+    expect(rejected!.trigger).toBe('gateway-401')
+    expect(typeof rejected!.durationMs).toBe('number')
+
+    // refresh 失败现场
+    const refreshFailed = traces.find((t) => t.category === 'refresh' && t.event === 'failed')
+    expect(refreshFailed).toBeDefined()
+    expect(refreshFailed!.upstreamBody).toContain('invalid_grant')
+    expect(refreshFailed!.trigger).toBe('gateway-401')
+
+    // 隐私红线：trace 里绝不能出现凭据
+    const all = JSON.stringify(traces)
+    expect(all).not.toContain('old-at')
+    expect(all).not.toContain('old-rt')
+    expect(all).not.toContain('test-key')
+  })
+})

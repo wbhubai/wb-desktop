@@ -19,7 +19,10 @@ import { existsSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { buildAuthHeaders, findAccountIn, getStr, isEnvelope, type WbAccount } from './core/account.ts'
 import { refreshAccountToken } from './core/refresh.ts'
+import { getDeviceTokenHeaders } from './core/device-token.ts'
+import { importFromAuthFile } from './core/auth-file.ts'
 import { pushLog } from './core/log.ts'
+import { headerNames, sanitizeBodyText, trace } from './core/trace.ts'
 import {
   KILO_DEFAULT_BASE_URL,
   KILO_MODEL_PREFIX,
@@ -778,8 +781,8 @@ export async function refreshRemoteRules(): Promise<{ fetched: number; error?: s
 }
 
 /** Official WorkBuddy desktop identity observed in installed 5.13.2 (CLI bundle 2.185.0). */
-export const OFFICIAL_WB_APP_VERSION = '5.13.2'
-export const OFFICIAL_WB_CLI_VERSION = '2.185.0'
+import { OFFICIAL_WB_APP_VERSION, OFFICIAL_WB_CLI_VERSION } from './core/variant.ts'
+export { OFFICIAL_WB_APP_VERSION, OFFICIAL_WB_CLI_VERSION }
 
 export interface GatewayRequestContext {
   conversationId: string
@@ -1516,10 +1519,16 @@ async function upstreamCallInner(account: WbAccount, effective: Record<string, u
   // （refreshAccountToken 只改副本，account 原对象永远带旧 token——继续用它重试
   // 必然再次 401，这正是 401 无法自愈的根因）。
   let liveAccount = account
+  const startedAt = Date.now()
+  const correlationId = randomUUID()
   const attempt = async (host: string): Promise<Response> =>
     await fetch(host + UPSTREAM_PATH, {
       method: 'POST',
-      headers: { ...(await gatewayHeaders(liveAccount, context)), 'content-type': 'application/json' },
+      headers: {
+        ...(await gatewayHeaders(liveAccount, context)),
+        ...(host === UPSTREAM_HOST ? await getDeviceTokenHeaders(host + UPSTREAM_PATH) : {}),
+        'content-type': 'application/json',
+      },
       body: JSON.stringify(effective),
       signal: controller.signal,
     })
@@ -1548,6 +1557,24 @@ async function upstreamCallInner(account: WbAccount, effective: Record<string, u
     lastRefreshAt = Date.now()
     const who = accountName(account)
     pushLog('warn', `网关 401：触发自动刷新（账号 ${who}）`)
+    // P0 现场记录：APISIX 层拒绝时，响应体/响应头键名/我们发出的请求头键名 +
+    // token 新鲜度 + 关联 ID——这是定位「为什么被接入层拦」的全部依据。
+    const refreshedAt = Number(liveAccount['refreshedAt'])
+    const rejectedBody = await response.clone().text().catch(() => '')
+    trace({
+      category: 'gateway-401',
+      event: 'upstream-rejected',
+      correlationId,
+      account: who,
+      model: String(effective['model'] ?? ''),
+      trigger: 'gateway-401',
+      status: response.status,
+      durationMs: Date.now() - startedAt,
+      upstreamHeaderNames: headerNames(response.headers),
+      requestHeaderNames: Object.keys(await gatewayHeaders(liveAccount, context)).map((name) => name.toLowerCase()).sort(),
+      upstreamBody: sanitizeBodyText(rejectedBody),
+      ...(Number.isFinite(refreshedAt) && refreshedAt > 0 ? { tokenAgeSec: Math.round((Date.now() - refreshedAt) / 1000) } : {}),
+    })
     const result = await refreshAccountToken(account, async (updated) => {
       // 必须按 id 定位，不能用 indexOf(account)：飞行中请求持有的 account 引用
       // 在任何一次 loadAccounts() 重载后即成为孤儿（loadAccounts 会重建数组与对象），
@@ -1564,14 +1591,31 @@ async function upstreamCallInner(account: WbAccount, effective: Record<string, u
         accounts[index] = updated
       }
       await persistAccounts()
-    })
+    }, { trigger: 'gateway-401', readOfficialCredentials: importFromAuthFile })
     if (result.ok) {
       // 切到刷新后的账号对象再重试（attempt 读 liveAccount）
       liveAccount = result.account
       response = sealBody(await attempt(UPSTREAM_HOST))
       pushLog(response.status === 401 ? 'error' : 'info', `网关 401 刷新后重试：${response.status}（账号 ${who}）`)
+      trace({
+        category: 'gateway-401',
+        event: 'retry-after-refresh',
+        correlationId,
+        account: who,
+        trigger: 'gateway-401',
+        status: response.status,
+        durationMs: Date.now() - startedAt,
+      })
     } else {
       pushLog('error', `网关 401 自动刷新失败（账号 ${who}）：${result.error ?? '未知原因'}`)
+      trace({
+        category: 'gateway-401',
+        event: 'refresh-failed',
+        correlationId,
+        account: who,
+        trigger: 'gateway-401',
+        error: String(result.error ?? '未知原因').slice(0, 300),
+      })
     }
   }
   // 11128 通道风控拦截是官方提示可重发的瞬时错误——自动重发一次
@@ -1599,7 +1643,11 @@ async function upstreamCallInner(account: WbAccount, effective: Record<string, u
         const attemptDegraded = async (host: string): Promise<Response> =>
           await fetch(host + UPSTREAM_PATH, {
             method: 'POST',
-            headers: { ...(await gatewayHeaders(account)), 'content-type': 'application/json' },
+            headers: {
+              ...(await gatewayHeaders(account)),
+              ...(host === UPSTREAM_HOST ? await getDeviceTokenHeaders(host + UPSTREAM_PATH) : {}),
+              'content-type': 'application/json',
+            },
             body: JSON.stringify(degraded),
             signal: controller.signal,
           })

@@ -3,9 +3,9 @@ import { mkdtemp, readdir, readFile, rm, writeFile, mkdir } from 'node:fs/promis
 import { existsSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { importedAccountFromRoot, buildAuthObj, backupAuthFile, readAuthFile, writeAccountToAuthFile, authFilePath } from './auth-file.ts'
+import { importedAccountFromRoot, buildAuthObj, backupAuthFile, readAuthFile, writeAccountToAuthFile, authFilePath, authFileOwnerUid } from './auth-file.ts'
 import { isEnvelope } from './account.ts'
-import { authFileName } from './variant.ts'
+import { authFileName, authFilePathAt, migratedAuthFilePathAt } from './variant.ts'
 
 const tmpRoot = async (): Promise<string> => await mkdtemp(path.join(os.tmpdir(), 'wb-auth-'))
 
@@ -60,6 +60,37 @@ describe('import from auth file root', () => {
       'ai',
     )
     expect(account!['variant']).toBe('ai')
+  })
+})
+
+describe('authFilePath migration resolution', () => {
+  it('prefers migrated ~/.workbuddy/auth file over stale legacy file; falls back to legacy; defaults new to migrated', async () => {
+    const home = await tmpRoot()
+    try {
+      const migrated = migratedAuthFilePathAt(home, 'cn')
+      const legacy = authFilePathAt(home, 'windows', 'cn')
+      // 都不存在 → 默认新路径
+      expect(authFilePath('cn', home, 'windows')).toBe(migrated)
+      // 只有旧路径存在 → 回退旧路径
+      await mkdir(path.dirname(legacy), { recursive: true })
+      await writeFile(legacy, '{"auth":{"accessToken":"legacy"}}')
+      expect(authFilePath('cn', home, 'windows')).toBe(legacy)
+      expect(await readAuthFile('cn', home, 'windows')).toEqual({ auth: { accessToken: 'legacy' } })
+      // 新旧同时存在（5.13.x 迁移后旧文件残留）→ 读新路径，旧文件被忽略
+      await mkdir(path.dirname(migrated), { recursive: true })
+      await writeFile(migrated, '{"account":{"uid":"new-uid"},"auth":{"accessToken":"fresh","refreshToken":{"$wbEncrypted":1,"envelope":"enc"}}}')
+      expect(authFilePath('cn', home, 'windows')).toBe(migrated)
+      const root = await readAuthFile('cn', home, 'windows')
+      expect(authFileOwnerUid(root)).toBe('new-uid')
+      expect(importedAccountFromRoot(root!, 'cn')?.['refresh_token']).toEqual({ $wbEncrypted: 1, envelope: 'enc' })
+    } finally {
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+  it('authFileOwnerUid reads root/account uid without touching encrypted fields', () => {
+    expect(authFileOwnerUid({ uid: 'root-uid', account: { uid: 'acc-uid' } })).toBe('root-uid')
+    expect(authFileOwnerUid({ account: { id: 'acc-id' } })).toBe('acc-id')
+    expect(authFileOwnerUid(undefined)).toBeUndefined()
   })
 })
 
