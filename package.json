@@ -1,7 +1,7 @@
 {
   "name": "wb-desktop",
   "private": true,
-  "version": "0.3.4",
+  "version": "0.3.5",
   "packageManager": "pnpm@11.7.0",
   "description": "WorkBuddy/CodeBuddy 账号管理桌面工具（Electron 便携版，内置本地模型网关）",
   "type": "module",
@@ -62,7 +62,7 @@
   "author": "wb-hub",
   "build": {
     "appId": "com.wbhub.wbdesktop",
-    "productName": "WorkBuddy Account Hub v0.3.4",
+    "productName": "WorkBuddy Account Hub v0.3.5",
     "directories": {
       "output": "release",
       "buildResources": "build"
@@ -84,7 +84,7 @@
       "signExecutable": false
     },
     "portable": {
-      "artifactName": "wb-desktop-0_3_3-portable.exe"
+      "artifactName": "wb-desktop-0_3_4-portable.exe"
     },
     "electronDownload": {
       "mirror": "https://npmmirror.com/mirrors/electron/"
