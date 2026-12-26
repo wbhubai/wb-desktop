@@ -9,3 +9,4 @@ release-1224b/
 .DS_Store
 build/icon.png
 .zcode/
+.workbuddy/
